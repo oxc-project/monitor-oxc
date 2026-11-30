@@ -1236,7 +1236,14 @@ test("domutils", () => import("domutils").then(assert.ok));
 test("dot-case", () => import("dot-case").then(assert.ok));
 test("dot-prop", () => import("dot-prop").then(assert.ok));
 test("dotenv", () => import("dotenv").then(assert.ok));
-test("dotenv-expand", () => import("dotenv-expand").then(assert.ok));
+// Expected failure dotenv-expand in Transformer: dotenv-expand bundles BigInt code that computes `B ** BigInt(254)` at load time; lowering `**` to `Math.pow` (as Babel and esbuild also do) throws on BigInt. https://github.com/babel/babel/issues/17190, https://github.com/evanw/esbuild/issues/764
+test("dotenv-expand", async () => {
+  if (["Transformer"].includes(process.env.MONITOR_OXC_CASE)) {
+    await assert.rejects(import("dotenv-expand"), new RegExp("Cannot convert a BigInt value to a number"));
+  } else {
+    assert.ok(await import("dotenv-expand"));
+  }
+});
 test("dset", () => import("dset").then(assert.ok));
 test("duplexer", () => import("duplexer").then(assert.ok));
 test("duplexer2", () => import("duplexer2").then(assert.ok));

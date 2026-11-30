@@ -34,7 +34,35 @@ const expectedFailures = new Map([
       message: "Cannot find module './util/nullthrowsOSS'",
     },
   ],
+  [
+    "dotenv-expand",
+    {
+      // Only fails where `**` is lowered; other cases still import it normally.
+      cases: ["Transformer"],
+      reason: "dotenv-expand bundles BigInt code that computes `B ** BigInt(254)` at load time; lowering `**` to `Math.pow` (as Babel and esbuild also do) throws on BigInt. https://github.com/babel/babel/issues/17190, https://github.com/evanw/esbuild/issues/764",
+      message: "Cannot convert a BigInt value to a number",
+    },
+  ],
 ]);
+
+// `cases` lists the `Case::name()` values (passed to `pnpm test` as `MONITOR_OXC_CASE`) in which the
+// import is expected to fail; without `cases` it is expected to fail in every case.
+function expectedFailureTest(name, { cases, reason, message }) {
+  const rejects = `await assert.rejects(import("${name}"), new RegExp(${JSON.stringify(message)}));\n`;
+  if (!cases) {
+    return `// Expected failure ${name}: ${reason}\n` + `test("${name}", async () => {\n` + `  ${rejects}` + `});\n`;
+  }
+  return (
+    `// Expected failure ${name} in ${cases.join(", ")}: ${reason}\n` +
+    `test("${name}", async () => {\n` +
+    `  if (${JSON.stringify(cases)}.includes(process.env.MONITOR_OXC_CASE)) {\n` +
+    `    ${rejects}` +
+    `  } else {\n` +
+    `    assert.ok(await import("${name}"));\n` +
+    `  }\n` +
+    `});\n`
+  );
+}
 
 const ignoreList = new Set([
   // CLIs don't work
@@ -149,10 +177,7 @@ fs.writeFileSync("./package.json", JSON.stringify(packageJson, null, 2));
 let dynamicTestFile = 'import test from "node:test"\nimport assert from "node:assert";\n';
 testEntries.forEach(({ name, expectedFailure }) => {
   if (expectedFailure) {
-    dynamicTestFile += `// Expected failure ${name}: ${expectedFailure.reason}\n`;
-    dynamicTestFile += `test("${name}", async () => {\n`;
-    dynamicTestFile += `  await assert.rejects(import("${name}"), new RegExp(${JSON.stringify(expectedFailure.message)}));\n`;
-    dynamicTestFile += `});\n`;
+    dynamicTestFile += expectedFailureTest(name, expectedFailure);
     return;
   }
   dynamicTestFile += `test("${name}", () => import("${name}").then(assert.ok));\n`;
@@ -163,10 +188,7 @@ let staticTestFile = 'import test from "node:test"\nimport assert from "node:ass
 let staticIndex = 0;
 testEntries.forEach(({ name, expectedFailure }) => {
   if (expectedFailure) {
-    staticTestFile += `// Expected failure ${name}: ${expectedFailure.reason}\n`;
-    staticTestFile += `test("${name}", async () => {\n`;
-    staticTestFile += `  await assert.rejects(import("${name}"), new RegExp(${JSON.stringify(expectedFailure.message)}));\n`;
-    staticTestFile += `});\n`;
+    staticTestFile += expectedFailureTest(name, expectedFailure);
     staticIndex += 1;
     return;
   }
