@@ -1236,7 +1236,6 @@ test("domutils", () => import("domutils").then(assert.ok));
 test("dot-case", () => import("dot-case").then(assert.ok));
 test("dot-prop", () => import("dot-prop").then(assert.ok));
 test("dotenv", () => import("dotenv").then(assert.ok));
-test("dotenv-expand", () => import("dotenv-expand").then(assert.ok));
 test("dset", () => import("dset").then(assert.ok));
 test("duplexer", () => import("duplexer").then(assert.ok));
 test("duplexer2", () => import("duplexer2").then(assert.ok));

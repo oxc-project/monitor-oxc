@@ -2464,8 +2464,6 @@ import * as _1228 from "dot-prop";
 test("dot-prop", () => assert.ok(_1228));
 import * as _1229 from "dotenv";
 test("dotenv", () => assert.ok(_1229));
-import * as _1230 from "dotenv-expand";
-test("dotenv-expand", () => assert.ok(_1230));
 import * as _1231 from "dset";
 test("dset", () => assert.ok(_1231));
 import * as _1232 from "duplexer";

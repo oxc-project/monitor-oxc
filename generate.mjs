@@ -84,7 +84,11 @@ const ignoreList = new Set([
   "@sentry/cli-linux-x64",
   "@tailwindcss/oxide-linux-x64-gnu", "dunder-proto", "html-tags", "hyperdyperid",
   "math-intrinsics", "storybook", "victory-vendor", "@noble/curves", "canvas",
-  "http-deceiver", "pdfjs-dist", "spdy"
+  "http-deceiver", "pdfjs-dist", "spdy",
+  // Bundles BigInt code that computes `B ** BigInt(254)` at load time; lowering `**` to
+  // `Math.pow` (as Babel and esbuild also do) throws on BigInt. Not a transformer bug:
+  // https://github.com/babel/babel/issues/17190, https://github.com/evanw/esbuild/issues/764
+  "dotenv-expand",
 ]);
 
 const ignorePrefixes = [
