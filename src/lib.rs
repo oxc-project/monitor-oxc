@@ -243,7 +243,7 @@ impl NodeModulesRunner {
 
     fn runtime_test(name: &str) -> Result<(), Vec<Diagnostic>> {
         println!("pnpm test");
-        match Command::new("pnpm").arg("test").status() {
+        match Command::new("pnpm").arg("test").env("MONITOR_OXC_CASE", name).status() {
             Ok(exit_status) => {
                 if exit_status.code().is_some_and(|code| code == 0) {
                     Ok(())
