@@ -745,13 +745,9 @@ jobs:
         # Fail loudly if extraction breaks (e.g. oxc renames the constant) —
         # an empty ref would silently check out test262's default branch.
         run: |
-          script=.github/scripts/clone-parallel.mts
-          if [[ ! -f "$script" ]]; then
-            script=.github/scripts/clone-parallel.mjs
-          fi
-          sha=$(grep 'const TEST262_SHA' "$script" | cut -d'"' -f2)
+          sha=$(grep 'const TEST262_SHA' .github/scripts/clone-parallel.mts | cut -d'"' -f2)
           if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Failed to extract test262 SHA from $script (got: '$sha')"
+            echo "Failed to extract test262 SHA from clone-parallel.mts (got: '$sha')"
             exit 1
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
