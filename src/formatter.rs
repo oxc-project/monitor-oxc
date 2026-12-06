@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-use oxc::allocator::Allocator;
+use oxc::{allocator::Allocator, parser::Source as ParserSource};
 use oxc_formatter::JsFormatOptions;
 
 use crate::{Case, Diagnostic, Driver, NodeModulesRunner, Source};
@@ -32,15 +32,10 @@ impl Case for FormatterRunner {
         let Source { path, source_type, source_text } = source;
 
         let allocator = Allocator::new();
-
-        let source_text2 = match oxc_formatter::format(
-            &allocator,
-            source_text,
-            *source_type,
-            JsFormatOptions::default(),
-        ) {
-            Ok(formatted) => formatted.print().unwrap().into_code(),
-            Err(error) => {
+        let parser_source = ParserSource::from_str(source_text, *source_type, &allocator);
+        let source_text2 = match oxc_formatter::format(parser_source, JsFormatOptions::default()) {
+            Ok((formatted, _)) => formatted.print().unwrap().into_code(),
+            Err((error, _)) => {
                 // oxc does not support Flow syntax, so Flow files can't be
                 // formatted. Skip them instead of reporting a failure (the
                 // transformer driver filters the same diagnostic).
@@ -56,14 +51,10 @@ impl Case for FormatterRunner {
         };
 
         let allocator2 = Allocator::new();
-        let source_text3 = match oxc_formatter::format(
-            &allocator2,
-            &source_text2,
-            *source_type,
-            JsFormatOptions::default(),
-        ) {
-            Ok(formatted) => formatted.print().unwrap().into_code(),
-            Err(error) => {
+        let parser_source2 = ParserSource::from_str(&source_text2, *source_type, &allocator2);
+        let source_text3 = match oxc_formatter::format(parser_source2, JsFormatOptions::default()) {
+            Ok((formatted, _)) => formatted.print().unwrap().into_code(),
+            Err((error, _)) => {
                 return Err(vec![Diagnostic {
                     case: self.name(),
                     path: path.clone(),
