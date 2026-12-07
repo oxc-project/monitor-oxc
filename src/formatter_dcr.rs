@@ -1,7 +1,6 @@
-use oxc::{allocator::Allocator, parser::Source as ParserSource};
-use oxc_formatter::{JsFormatOptions, detect_code_removal};
+use oxc_formatter::detect_code_removal;
 
-use crate::{Case, Diagnostic, Driver, Source};
+use crate::{Case, Diagnostic, Driver, Source, formatter::format_source};
 
 // Another `FormatterRunner` for detecting code removal.
 //
@@ -28,10 +27,8 @@ impl Case for FormatterDCRRunner {
     fn test(&self, source: &Source) -> Result<Option<String>, Vec<Diagnostic>> {
         let Source { path, source_type, source_text, .. } = source;
 
-        let allocator = Allocator::new();
-        let parser_source = ParserSource::from_str(source_text, *source_type, &allocator);
-        let source_text2 = match oxc_formatter::format(parser_source, JsFormatOptions::default()) {
-            Ok((formatted, _)) => formatted.print().unwrap().into_code(),
+        let source_text2 = match format_source(source_text, *source_type) {
+            Ok(formatted) => formatted,
             // Skip files that fail to parse, already reported in `FormatterRunner`
             Err(_) => return Ok(None),
         };

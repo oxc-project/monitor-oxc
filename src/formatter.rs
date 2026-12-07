@@ -5,10 +5,41 @@ use std::{
     thread,
 };
 
-use oxc::{allocator::Allocator, parser::Source as ParserSource};
+use oxc::{
+    allocator::Allocator,
+    diagnostics::OxcDiagnostic,
+    parser::{ParseOptions, Parser},
+    span::SourceType,
+};
 use oxc_formatter::JsFormatOptions;
 
 use crate::{Case, Diagnostic, Driver, NodeModulesRunner, Source};
+
+pub(crate) fn format_source(
+    source_text: &str,
+    source_type: SourceType,
+) -> Result<String, OxcDiagnostic> {
+    let allocator = Allocator::new();
+    // Use the parser and AST formatter APIs shared by Oxc revisions on either
+    // side of the `format` API change. Match `oxc_formatter::parse_for_format`.
+    let source_type =
+        if source_type.is_javascript() { source_type.with_jsx(true) } else { source_type };
+    let options = ParseOptions {
+        parse_regular_expression: false,
+        allow_return_outside_function: true,
+        allow_v8_intrinsics: true,
+        preserve_parens: false,
+        // The code removal check uses semantic analysis, which needs identifier hashes.
+        enable_ident_hashes: true,
+    };
+    let parsed = Parser::new(&allocator, source_text, source_type).with_options(options).parse();
+    if let Some(error) = parsed.diagnostics.into_iter().next() {
+        return Err(error);
+    }
+    let formatted =
+        oxc_formatter::format_program(&allocator, &parsed.program, JsFormatOptions::default());
+    Ok(formatted.print().unwrap().into_code())
+}
 
 pub struct FormatterRunner;
 
@@ -31,11 +62,9 @@ impl Case for FormatterRunner {
     ) -> Result<(String, Option<String>), Vec<Diagnostic>> {
         let Source { path, source_type, source_text } = source;
 
-        let allocator = Allocator::new();
-        let parser_source = ParserSource::from_str(source_text, *source_type, &allocator);
-        let source_text2 = match oxc_formatter::format(parser_source, JsFormatOptions::default()) {
-            Ok((formatted, _)) => formatted.print().unwrap().into_code(),
-            Err((error, _)) => {
+        let source_text2 = match format_source(source_text, *source_type) {
+            Ok(formatted) => formatted,
+            Err(error) => {
                 // oxc does not support Flow syntax, so Flow files can't be
                 // formatted. Skip them instead of reporting a failure (the
                 // transformer driver filters the same diagnostic).
@@ -50,11 +79,9 @@ impl Case for FormatterRunner {
             }
         };
 
-        let allocator2 = Allocator::new();
-        let parser_source2 = ParserSource::from_str(&source_text2, *source_type, &allocator2);
-        let source_text3 = match oxc_formatter::format(parser_source2, JsFormatOptions::default()) {
-            Ok((formatted, _)) => formatted.print().unwrap().into_code(),
-            Err((error, _)) => {
+        let source_text3 = match format_source(&source_text2, *source_type) {
+            Ok(formatted) => formatted,
+            Err(error) => {
                 return Err(vec![Diagnostic {
                     case: self.name(),
                     path: path.clone(),
