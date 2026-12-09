@@ -348,6 +348,11 @@
       "reason": "known divergence (TDZ): compressor removes/reorders let/const so the temporal-dead-zone ReferenceError no longer occurs (esbuild documents the same class)"
     },
     {
+      "file": "compress/default-values.js",
+      "name": "retain_empty_iife",
+      "reason": "known divergence (TDZ): compressor drops an empty IIFE whose default parameter triggers a temporal-dead-zone ReferenceError (esbuild documents the same class)"
+    },
+    {
       "file": "compress/let.js",
       "name": "issue_4225",
       "reason": "known divergence (TDZ): compressor removes/reorders let/const so the temporal-dead-zone ReferenceError no longer occurs (esbuild documents the same class)"
