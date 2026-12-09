@@ -51,10 +51,12 @@
     "sources": [
       "packages/svelte/src/**/*.js"
     ],
-    "ignore": [],
+    "ignore": [
+      "packages/svelte/src/compiler/phases/2-analyze/visitors/BindDirective.js"
+    ],
     "install": "pnpm install --frozen-lockfile && pnpm -F svelte add @oxc-project/runtime@$OXC_RUNTIME_VERSION",
     "test": "pnpm exec vitest run --exclude '**/runtime-browser/test.ts'",
-    "notes": "pnpm monorepo (pnpm@10.4.0). vitest resolves `svelte`/`svelte/*` via a customResolver over packages/svelte/package.json `exports`, which all point at ./src/* (svelte 5 source is JS+JSDoc; there is no dist), so tests execute the minified SOURCE; no build needed. The compiler is also served from src (`svelte/compiler` -> ./src/compiler), so the snapshot tests that compare compiled OUTPUT stay invariant under semantically-correct minify. test excludes tests/runtime-browser/test.ts, which launches Playwright chromium (a browser gate, unavailable on the runner) -- the node-runnable SSR variant test-ssr.ts is kept. install adds @oxc-project/runtime for the transformer's lowered helper imports. Processed 369 files; 7557 tests / 32 files pass on minified source (63 skipped)."
+    "notes": "pnpm monorepo (pnpm@10.4.0). vitest resolves `svelte`/`svelte/*` via a customResolver over packages/svelte/package.json `exports`, which all point at ./src/* (svelte 5 source is JS+JSDoc; there is no dist), so tests execute the minified SOURCE; no build needed. The compiler is also served from src (`svelte/compiler` -> ./src/compiler), so the snapshot tests that compare compiled OUTPUT stay invariant under semantically-correct minify. test excludes tests/runtime-browser/test.ts, which launches Playwright chromium (a browser gate, unavailable on the runner) -- the node-runnable SSR variant test-ssr.ts is kept. install adds @oxc-project/runtime for the transformer's lowered helper imports. IGNORE packages/svelte/src/compiler/phases/2-analyze/visitors/BindDirective.js: NOT an oxc bug -- the minified output is valid JS. Label mangling (oxc-project/oxc#29614) renames the loop label to `e`, colliding with the mangled import `extract_all_identifiers_from_expression as e`; svelte's pinned vite@7.3.5 ssrTransform does not skip LabeledStatement labels and rewrites `e:` to `__vite_ssr_import_0__.extract_all_identifiers_from_expression:` -> SyntaxError: Unexpected token ':'. Fixed upstream in vitejs/vite#22451 (vite@8.0.13), not backported to Vite 7. Remove this ignore once svelte upgrades to Vite 8 (or a Vite 7 release with #22451). With the file ignored the other 367 src files minify green: 33 test files / 7820 tests pass (45 skipped)."
   },
   {
     "name": "solid",
