@@ -354,6 +354,16 @@ function sizeCell(baseBytes, headBytes) {
 
 const sum = (files, pick) => files.reduce((total, f) => total + pick(f), 0);
 
+// Total compressor passes, then how many files need fewer and more.
+function passCell(files) {
+  const withCounts = files.filter((f) => f.passes[0] !== null && f.passes[1] !== null);
+  if (withCounts.length === 0) return "-";
+  const [b, h] = [sum(withCounts, (f) => f.passes[0]), sum(withCounts, (f) => f.passes[1])];
+  const fewer = withCounts.filter((f) => passDelta(f) < 0).length;
+  const more = withCounts.filter((f) => passDelta(f) > 0).length;
+  return `${signed(h - b)} (${pct(h - b, b)})<br><sub>${fmt(fewer)} fewer, ${fmt(more)} more</sub>`;
+}
+
 function totalsRow(label, files) {
   const changed = files.filter((f) => f.delta !== 0);
   const smaller = changed.filter((f) => f.delta < 0).length;
@@ -364,6 +374,7 @@ function totalsRow(label, files) {
     sizeCell(sum(files, (f) => f.base), sum(files, (f) => f.head)),
     sizeCell(sum(files, (f) => f.gzip[0]), sum(files, (f) => f.gzip[1])),
     sizeCell(sum(files, (f) => f.brotli[0]), sum(files, (f) => f.brotli[1])),
+    passCell(files),
   ].join(" | ").replace(/^/, "| ").concat(" |");
 }
 
@@ -409,9 +420,8 @@ function passSummary() {
   // 10 MB bundle and on a 1 kB file weigh the same.
   const weighted = (i) => sum(counted, (f) => f.input * f.passes[i]);
   const [baseTotal, headTotal] = [total(0), total(1)];
-  if (fewerPasses.length === 0 && morePasses.length === 0) {
-    return `**Compressor passes:** unchanged, ${fmt(baseTotal)} across ${plural(counted.length, "file")}.\n`;
-  }
+  // The totals table already says when nothing changed.
+  if (fewerPasses.length === 0 && morePasses.length === 0) return null;
   const parts = [];
   if (fewerPasses.length > 0) parts.push(`${plural(fewerPasses.length, "file")} need fewer`);
   if (morePasses.length > 0) parts.push(`${plural(morePasses.length, "file")} need more`);
@@ -462,13 +472,16 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
     );
   }
 
-  if (changed.length === 0) {
-    out.push(`No size change across ${fmt(compared.length)} files.\n`);
+  const passesChanged = fewerPasses.length > 0 || morePasses.length > 0;
+  if (changed.length === 0 && !passesChanged) {
+    out.push(`No size or compressor pass change across ${fmt(compared.length)} files.\n`);
   } else {
     out.push(
-      `**${fmt(changed.length)} of ${fmt(compared.length)} files changed.**\n`,
-      "| | files | changed | raw | gzip -9 | brotli q5 |",
-      "|---|---:|---:|---:|---:|---:|",
+      changed.length === 0
+        ? `**No size change across ${fmt(compared.length)} files; compressor pass counts changed.**\n`
+        : `**${fmt(changed.length)} of ${fmt(compared.length)} files changed size.**\n`,
+      "| | files | changed | raw | gzip -9 | brotli q5 | compressor passes |",
+      "|---|---:|---:|---:|---:|---:|---:|",
       totalsRow("normal", normal),
       totalsRow("already minified (`*.min.js`)", minified),
       "",
