@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     mem,
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -7,11 +8,13 @@ use std::{
 use oxc::{
     CompilerInterface,
     allocator::Allocator,
+    ast::ast::Program,
     codegen::{Codegen, CodegenOptions, CodegenReturn, CommentOptions},
     diagnostics::{Diagnostics, OxcDiagnostic},
     mangler::MangleOptions,
     minifier::{CompressOptions, Compressor},
     parser::{ParseOptions, Parser, ParserReturn},
+    semantic::Scoping,
     span::SourceType,
     transformer::TransformOptions,
 };
@@ -31,6 +34,9 @@ pub struct Driver {
     pub printed: String,
     pub path: PathBuf,
     pub errors: Vec<OxcDiagnostic>,
+    /// Peephole passes the compressor ran on the last file, or `None` when
+    /// it did not run. Set from `compress`, which only gets `&self`.
+    pub passes: Cell<Option<u8>>,
 }
 
 impl CompilerInterface for Driver {
@@ -78,6 +84,19 @@ impl CompilerInterface for Driver {
         self.compress.clone()
     }
 
+    fn compress<'a>(
+        &self,
+        allocator: &'a Allocator,
+        program: &mut Program<'a>,
+        scoping: Scoping,
+        options: CompressOptions,
+    ) {
+        let iterations = Compressor::new(allocator).build_with_scoping(program, scoping, options);
+        // The count is of passes after the first: the compressor always runs
+        // one, then loops while the last pass asks for another.
+        self.passes.set(Some(iterations.saturating_add(1)));
+    }
+
     fn mangle_options(&self) -> Option<MangleOptions> {
         self.mangle.then(|| MangleOptions {
             // Keep `exports` / `module` wrapper bindings so Node's cjs-module-lexer
@@ -113,6 +132,7 @@ impl Driver {
             return Ok(Self::dce(source_text, source_type));
         }
         self.path = source_path.to_path_buf();
+        self.passes.set(None);
         let mut source_type = source_type;
         if source_path.extension().unwrap() == "js" {
             source_type = source_type.with_jsx(source_type.is_javascript()).with_unambiguous(true);
