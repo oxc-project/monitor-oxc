@@ -20,11 +20,12 @@ use crate::{
 /// Minify every JS file once with the full pipeline (compress + mangle +
 /// whitespace) and write one row per file, in walk order:
 ///
-/// `path \t input_bytes \t status \t output_bytes \t gzip_bytes \t brotli_bytes \t detail`
+/// `path \t input_bytes \t status \t output_bytes \t gzip_bytes \t brotli_bytes \t passes \t detail`
 ///
 /// `status` is `OK`, `INVALID` (the output fails to re-parse), `ERR` (the
 /// minifier reported diagnostics) or `PANIC`. The three size columns are `-`
-/// for `ERR` and `PANIC`. Unlike the other cases this never writes into
+/// for `ERR` and `PANIC`. `passes` is how many peephole passes the
+/// compressor's fixed-point loop ran, or `-` when it did not finish. Unlike the other cases this never writes into
 /// `node_modules`.
 ///
 /// The base binary compiles this file against an older oxc commit, so it only
@@ -35,9 +36,14 @@ pub fn run(runner: &NodeModulesRunner, out: &Path) -> ExitCode {
         .par_iter()
         .filter(|source| source.is_js_only())
         .map(|source| {
+            let mut driver = MinifierRunner.driver();
             let result = catch_unwind(AssertUnwindSafe(|| {
-                MinifierRunner.driver().run(&source.path, &source.source_text, source.source_type)
+                driver.run(&source.path, &source.source_text, source.source_type)
             }));
+            let passes = match (&result, driver.passes.get()) {
+                (Ok(_), Some(passes)) => passes.to_string(),
+                _ => "-".to_string(),
+            };
             let (status, sizes, detail) = match result {
                 // Re-parse through a plain `Driver` so the same source type,
                 // parse options and diagnostic filters apply.
@@ -61,7 +67,7 @@ pub fn run(runner: &NodeModulesRunner, out: &Path) -> ExitCode {
                 }
             };
             format!(
-                "{}\t{}\t{status}\t{sizes}\t{detail}\n",
+                "{}\t{}\t{status}\t{sizes}\t{passes}\t{detail}\n",
                 source.path.display(),
                 source.source_text.len()
             )

@@ -44,8 +44,9 @@
 ### Minify Size
 
 * only for oxc PRs that change `crates/oxc_minifier`, `oxc_mangler`, `oxc_codegen` or `oxc_ecmascript` (the `Minify Size Gate` job checks the PR's diff against its merge-base)
-* build monitor-oxc twice, against the PR head and its merge-base, and run `monitor-oxc size --out <file>.tsv` with each: one full minify (compress + mangle + whitespace) of every JS file in `node_modules`, writing input, output, gzip (-9) and brotli (quality 5) bytes per file without touching the files
+* build monitor-oxc twice, against the PR head and its merge-base, and run `monitor-oxc size --out <file>.tsv` with each: one full minify (compress + mangle + whitespace) of every JS file in `node_modules`, writing input, output, gzip (-9) and brotli (quality 5) bytes, plus how many peephole passes the compressor's fixed-point loop ran, per file without touching the files
 * `scripts/size-compare.mjs` diffs the two TSVs: raw, gzip and brotli totals, top files and packages each way, `*.min.js` reported separately, and files that minified on base but fail on head; file and package names link to their source on [npmx.dev](https://npmx.dev)
+* it also compares pass counts, since a PR can save passes while the output stays byte-identical: files needing fewer or more passes, the total, and the total weighted by input size (each pass walks the whole AST, so a pass saved on a large bundle counts for more); the full report lists the files whose pass count changed most and how many files need each pass count
 * for the 20 files that shrank most and the 20 that grew most, `monitor-oxc size-emit` writes readable outputs from both binaries (compressor output pretty-printed and unmangled, then the full minify output); the full report inlines diffs of the top 5 each way and links the full diffs (`minify-size-diffs` artifact)
 * the oxc PR gets a single `## Minify Size` comment with the summary (totals and new failures), updated in place on later runs; it links the run, whose summary page holds the full report (top files and packages, output diffs)
 * output is deterministic, so every byte of difference comes from the PR

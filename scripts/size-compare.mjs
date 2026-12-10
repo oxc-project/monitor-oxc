@@ -32,10 +32,16 @@
 // files and packages, output diffs and fixed files.
 //
 // TSV rows are `path \t input_bytes \t status \t output_bytes \t gzip_bytes \t
-// brotli_bytes \t detail` with
+// brotli_bytes \t passes \t detail` with
 // status OK | INVALID | ERR | PANIC (see src/size.rs). Only files that are OK
 // on both sides count toward sizes; OK -> non-OK transitions are listed as new
-// failures. Exit 0 whenever a report is printed: this job reports, it never
+// failures.
+//
+// `passes` is the number of peephole passes the compressor's fixed-point loop
+// ran on the file. Output can stay byte-identical while a PR changes how many
+// passes it takes to get there, so both outputs also report pass counts:
+// totals, files that need fewer or more passes, and (full report) the
+// distribution and the files that changed most. Exit 0 whenever a report is printed: this job reports, it never
 // gates. Exit 2 on usage errors.
 
 import { spawnSync } from "node:child_process";
@@ -196,7 +202,8 @@ function readTsv(file) {
     const fields = line.split("\t");
     const [, input, rawStatus, output, gzip, brotli] = fields;
     const file = clean(fields[0], 1000);
-    const detail = clean(fields[6] ?? "", 300);
+    const passes = /^\d{1,3}$/.test(fields[6] ?? "") ? Number(fields[6]) : null;
+    const detail = clean(fields[7] ?? "", 300);
     const status = STATUSES.has(rawStatus) ? rawStatus : "ERR";
     const { pkg, key, pkgUrl, fileUrl } = splitPath(file);
     if (rows.has(key)) {
@@ -214,6 +221,7 @@ function readTsv(file) {
       output: Number(output),
       gzip: Number(gzip),
       brotli: Number(brotli),
+      passes,
       detail,
     });
   }
@@ -247,6 +255,8 @@ for (const [key, b] of base.rows) {
       // unrelated byte shifts and would read as noise.
       gzip: [b.gzip, h.gzip],
       brotli: [b.brotli, h.brotli],
+      input: b.input,
+      passes: [b.passes, h.passes],
     });
   } else if (b.status === "OK") {
     newFailures.push({ key, fileUrl: h.fileUrl, status: h.status, detail: h.detail });
@@ -257,6 +267,16 @@ for (const [key, b] of base.rows) {
 for (const key of head.rows.keys()) if (!base.rows.has(key)) onlyOneSide++;
 
 const changed = compared.filter((f) => f.delta !== 0);
+
+// Pass counts, over files with a count on both sides. Files are ranked by
+// passes changed times input size: each pass walks the whole AST, so a pass
+// saved on a 9 MB bundle outranks three saved on a 2 kB file.
+const counted = compared.filter((f) => f.passes[0] !== null && f.passes[1] !== null);
+const passDelta = (f) => f.passes[1] - f.passes[0];
+const passWork = (f) => Math.abs(passDelta(f)) * f.input;
+const byPassChange = (a, b) => passWork(b) - passWork(a) || a.key.localeCompare(b.key);
+const fewerPasses = counted.filter((f) => passDelta(f) < 0).sort(byPassChange);
+const morePasses = counted.filter((f) => passDelta(f) > 0).sort(byPassChange);
 const larger = changed.filter((f) => f.delta > 0).sort((a, b) => b.delta - a.delta);
 const smaller = changed.filter((f) => f.delta < 0).sort((a, b) => a.delta - b.delta);
 
@@ -378,6 +398,53 @@ function inlineDiff(f, { view, diff }) {
   return details(`${htmlLink(f.key, f.fileUrl)} ${delta(f.delta)} (${view} view)`, `${fence}diff\n${body}\n${fence}${tail}`);
 }
 
+const plural = (n, word) => `${fmt(n)} ${word}${n === 1 ? "" : "s"}`;
+
+// One paragraph on pass counts, for both outputs.
+function passSummary() {
+  if (counted.length === 0) return null;
+  const total = (i) => sum(counted, (f) => f.passes[i]);
+  // Input bytes times passes: each pass walks the whole AST, so this tracks
+  // compressor work better than the plain count, where a pass saved on a
+  // 10 MB bundle and on a 1 kB file weigh the same.
+  const weighted = (i) => sum(counted, (f) => f.input * f.passes[i]);
+  const [baseTotal, headTotal] = [total(0), total(1)];
+  if (fewerPasses.length === 0 && morePasses.length === 0) {
+    return `**Compressor passes:** unchanged, ${fmt(baseTotal)} across ${plural(counted.length, "file")}.\n`;
+  }
+  const parts = [];
+  if (fewerPasses.length > 0) parts.push(`${plural(fewerPasses.length, "file")} need fewer`);
+  if (morePasses.length > 0) parts.push(`${plural(morePasses.length, "file")} need more`);
+  const change = headTotal - baseTotal;
+  const weightedChange = weighted(1) - weighted(0);
+  return (
+    `**Compressor passes:** ${parts.join(", ")}. ` +
+    `Total ${fmt(baseTotal)} → ${fmt(headTotal)} (${signed(change)}, ${pct(change, baseTotal)}); ` +
+    `weighted by input size ${pct(weightedChange, weighted(0))}.\n`
+  );
+}
+
+function passFileTable(files) {
+  const rows = files.map((f) => `| ${link(f.key, f.fileUrl)} | ${size(f.input)} | ${f.passes[0]} | ${f.passes[1]} | ${signed(passDelta(f))} |`);
+  return ["| file | input | base passes | head passes | Δ |", "|---|---:|---:|---:|---:|", ...rows].join("\n");
+}
+
+// Files per pass count on each side.
+function passDistribution() {
+  const counts = new Map();
+  for (const f of counted) {
+    for (const i of [0, 1]) {
+      const row = counts.get(f.passes[i]) ?? [0, 0];
+      row[i]++;
+      counts.set(f.passes[i], row);
+    }
+  }
+  const rows = [...counts.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([passes, [b, h]]) => `| ${passes} | ${fmt(b)} | ${fmt(h)} | ${signed(h - b)} |`);
+  return ["| passes | base files | head files | Δ |", "|---:|---:|---:|---:|", ...rows].join("\n");
+}
+
 // `summary` renders the comment; otherwise the full report.
 function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
   const out = [header(summary)];
@@ -408,13 +475,15 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
     );
   }
 
+  const passes = passSummary();
+  if (passes) out.push(passes);
   if (summary) {
     if (fixed.length > 0) {
       const one = fixed.length === 1;
       out.push(`${fmt(fixed.length)} file${one ? "" : "s"} that failed on base now minif${one ? "ies" : "y"} on head.\n`);
     }
     if (args["run-url"]) {
-      out.push(`**[Full report](${args["run-url"]})** (Test Minify Size summary): top files and packages each way, and before/after diffs of the files that changed most.\n`);
+      out.push(`**[Full report](${args["run-url"]})** (Test Minify Size summary): top files and packages each way, files whose pass count changed, and before/after diffs of the files that changed most.\n`);
     }
   } else if (changed.length > 0) {
     if (smaller.length > 0) {
@@ -456,13 +525,23 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
     }
   }
 
+  if (!summary && (fewerPasses.length > 0 || morePasses.length > 0)) {
+    if (fewerPasses.length > 0) {
+      out.push(details(`Top ${Math.min(topFiles, fewerPasses.length)} files needing fewer passes, by input size × passes (of ${fmt(fewerPasses.length)})`, passFileTable(fewerPasses.slice(0, topFiles))));
+    }
+    if (morePasses.length > 0) {
+      out.push(details(`Top ${Math.min(topFiles, morePasses.length)} files needing more passes, by input size × passes (of ${fmt(morePasses.length)})`, passFileTable(morePasses.slice(0, topFiles))));
+    }
+    out.push(details("Files by pass count", passDistribution()));
+  }
+
   if (!summary && fixed.length > 0) {
     const shown = fixed.slice(0, maxFailures);
     out.push(details(`${fmt(fixed.length)} file${fixed.length === 1 ? "" : "s"} failed on base but minify on head`, failureTable(shown, "base")));
   }
 
   const notes = [
-    "Output bytes of oxc's full minify pipeline (compress + mangle + whitespace) over monitor-oxc's `node_modules` corpus; gzip and brotli compress each file on its own and are summed. Sizes only: correctness is in the Monitor Oxc comment.",
+    "Output bytes of oxc's full minify pipeline (compress + mangle + whitespace) over monitor-oxc's `node_modules` corpus; gzip and brotli compress each file on its own and are summed. Passes count the compressor's peephole fixed-point loop per file. Sizes and passes only: correctness is in the Monitor Oxc comment.",
   ];
   const collapsed = Math.max(base.duplicates, head.duplicates);
   if (collapsed > 0) {
