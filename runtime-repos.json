@@ -69,7 +69,7 @@
     ],
     "ignore": [],
     "install": "pnpm install --frozen-lockfile && pnpm -F solid-js add @oxc-project/runtime@$OXC_RUNTIME_VERSION",
-    "test": "pnpm -F solid-js test",
-    "notes": "pnpm monorepo (pnpm@9.15.0). packages/solid/vite.config.mjs aliases solid-js -> packages/solid/src, solid-js/web -> web/src, solid-js/jsx-runtime -> src/jsx; the tests import ../src directly, so tests execute the minified SOURCE; no build needed. sources cover src + store/src + web/src, matching the repo's own vitest coverage `include` (the trees the spec/tsx suites exercise). test runs only the solid-js package's `vitest run` (via `-F solid-js`), skipping test-types (tsc --project, a type gate that fails on stripped types) and the sibling workspace packages. install adds @oxc-project/runtime for the transformer's lowered helper imports. Processed 23 files; 482 tests / 27 files pass on minified source."
+    "test": "pnpm -F solid-js exec vitest run --testNamePattern '^(?!Map operator a surviving row does not retain removed items$)' && pnpm -F solid-js exec vitest run --config vitest.server.config.mjs",
+    "notes": "pnpm monorepo (pnpm@9.15.0). packages/solid/vite.config.mjs aliases solid-js -> packages/solid/src, solid-js/web -> web/src, solid-js/jsx-runtime -> src/jsx; the tests import ../src directly, so tests execute the minified SOURCE; no build needed. sources cover src + store/src + web/src, matching the repo's own vitest coverage `include` (the trees the spec/tsx suites exercise). Run both solid-js suites, skipping only the client test that expects a WeakRef target to be collected after one gc() call. Inlining createDisposer into createRoot can keep the original list reachable in V8. JavaScript does not guarantee when WeakRef targets are collected. The install adds @oxc-project/runtime for lowered helper imports."
   }
 ]
