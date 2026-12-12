@@ -251,8 +251,6 @@ for (const [key, b] of base.rows) {
       base: b.output,
       head: h.output,
       delta: h.output - b.output,
-      // Compressed sizes feed overall and package totals: per file they swing with
-      // unrelated byte shifts and would read as noise.
       gzip: [b.gzip, h.gzip],
       brotli: [b.brotli, h.brotli],
       input: b.input,
@@ -378,9 +376,19 @@ function totalsRow(label, files) {
   ].join(" | ").replace(/^/, "| ").concat(" |");
 }
 
+const gzipDelta = (f) => f.gzip[1] - f.gzip[0];
+const brotliDelta = (f) => f.brotli[1] - f.brotli[0];
+
 function fileTable(files) {
-  const rows = files.map((f) => `| ${link(f.key, f.fileUrl)} | ${size(f.base)} | ${size(f.head)} | ${delta(f.delta)} |`);
-  return ["| file | base | head | Δ |", "|---|---:|---:|---:|", ...rows].join("\n");
+  const rows = files.map(
+    (f) =>
+      `| ${link(f.key, f.fileUrl)} | ${size(f.base)} | ${size(f.head)} | ${delta(f.delta)} | ${delta(gzipDelta(f))} | ${delta(brotliDelta(f))} |`,
+  );
+  return [
+    "| file | base | head | raw Δ | gzip -9 Δ | brotli q5 Δ |",
+    "|---|---:|---:|---:|---:|---:|",
+    ...rows,
+  ].join("\n");
 }
 
 function packageTable(pkgs) {
@@ -525,8 +533,8 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
         p.delta += f.delta;
       }
       // Compressed sizes can change even when the raw byte count stays the same.
-      p.gzipDelta += f.gzip[1] - f.gzip[0];
-      p.brotliDelta += f.brotli[1] - f.brotli[0];
+      p.gzipDelta += gzipDelta(f);
+      p.brotliDelta += brotliDelta(f);
       byPkg.set(f.pkg, p);
     }
     const pkgs = [...byPkg.values()];
