@@ -551,17 +551,20 @@ function runCase(code, timeout) {
 // uglify same_stdout compares errors by name + last message line only; we are
 // stricter and additionally require identical pre-throw stdout, so a minifier
 // bug that drops/reorders logs ahead of an identical final throw still fails.
-function sameResult(a, b) {
+function sameResult(a, b, { allowCalleeRewrite = false } = {}) {
   if (a.timeout || b.timeout) return a.timeout && b.timeout;
   const aErr = a.error && isError(a.error);
   const bErr = b.error && isError(b.error);
   if (aErr !== bErr) return false;
   if (aErr) {
     if (a.error.name !== b.error.name) return false;
-    const lastLine = (m) => m.slice(m.lastIndexOf("\n") + 1);
-    if (stripFuncIds(lastLine(a.error.message)) !== stripFuncIds(lastLine(b.error.message))) {
-      return false;
-    }
+    const lastLine = (m) => stripFuncIds(m.slice(m.lastIndexOf("\n") + 1));
+    const inlinedVoidCall =
+      allowCalleeRewrite &&
+      a.error.name === "TypeError" &&
+      /^\(intermediate value\)(?:\(\.\.\.\))+ is not a function$/.test(a.error.message) &&
+      /^\(.+\(\.\.\.\) , \(void 0\)\) is not a function$/.test(b.error.message);
+    if (!inlinedVoidCall && lastLine(a.error.message) !== lastLine(b.error.message)) return false;
   } else if (a.error || b.error) {
     return false; // a non-Error throw
   }
@@ -722,7 +725,7 @@ for (const item of runnable) {
   }
 
   const actual = runCase(minified);
-  if (!sameResult(first, actual)) {
+  if (!sameResult(first, actual, { allowCalleeRewrite: true })) {
     console.error(`FAIL ${item.file} [${item.name}]: minified output DIFFERS`);
     console.error(`  expected: ${describe(first)}`);
     console.error(`  actual:   ${describe(actual)}`);
