@@ -251,7 +251,7 @@ for (const [key, b] of base.rows) {
       base: b.output,
       head: h.output,
       delta: h.output - b.output,
-      // Compressed sizes only feed the totals: per file they swing with
+      // Compressed sizes feed overall and package totals: per file they swing with
       // unrelated byte shifts and would read as noise.
       gzip: [b.gzip, h.gzip],
       brotli: [b.brotli, h.brotli],
@@ -384,8 +384,15 @@ function fileTable(files) {
 }
 
 function packageTable(pkgs) {
-  const rows = pkgs.map((p) => `| ${link(p.pkg, p.pkgUrl)} | ${fmt(p.files)} | ${size(p.base)} | ${size(p.head)} | ${delta(p.delta)} |`);
-  return ["| package | changed files | base | head | Δ |", "|---|---:|---:|---:|---:|", ...rows].join("\n");
+  const rows = pkgs.map(
+    (p) =>
+      `| ${link(p.pkg, p.pkgUrl)} | ${fmt(p.files)} | ${size(p.base)} | ${size(p.head)} | ${delta(p.delta)} | ${delta(p.gzipDelta)} | ${delta(p.brotliDelta)} |`,
+  );
+  return [
+    "| package | changed files | base | head | raw Δ | gzip -9 Δ | brotli q5 Δ |",
+    "|---|---:|---:|---:|---:|---:|---:|",
+    ...rows,
+  ].join("\n");
 }
 
 function failureTable(files, side) {
@@ -507,12 +514,19 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
     }
 
     const byPkg = new Map();
-    for (const f of changed) {
-      const p = byPkg.get(f.pkg) ?? { pkg: f.pkg, pkgUrl: f.pkgUrl, files: 0, base: 0, head: 0, delta: 0 };
-      p.files++;
-      p.base += f.base;
-      p.head += f.head;
-      p.delta += f.delta;
+    for (const f of compared) {
+      const p = byPkg.get(f.pkg) ?? {
+        pkg: f.pkg, pkgUrl: f.pkgUrl, files: 0, base: 0, head: 0, delta: 0, gzipDelta: 0, brotliDelta: 0,
+      };
+      if (f.delta !== 0) {
+        p.files++;
+        p.base += f.base;
+        p.head += f.head;
+        p.delta += f.delta;
+      }
+      // Compressed sizes can change even when the raw byte count stays the same.
+      p.gzipDelta += f.gzip[1] - f.gzip[0];
+      p.brotliDelta += f.brotli[1] - f.brotli[0];
       byPkg.set(f.pkg, p);
     }
     const pkgs = [...byPkg.values()];
