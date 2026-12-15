@@ -11,7 +11,7 @@
 //   node scripts/size-compare.mjs --base base.tsv --head head.tsv --emitted <dir> --write-diffs <dir>
 //
 // `--list` prints the full paths of the <n> files that shrank most and the <n>
-// that grew most, for `monitor-oxc size-emit`. `--emitted` points at a
+// that grew most, plus up to <n> compression-only changes. `--emitted` points at a
 // directory holding `base/` and `head/` from `size-emit`; the report then
 // inlines diffs of the top few files and `--write-diffs` writes one `.diff`
 // per listed file (for an artifact). Diffs use the first view that differs:
@@ -251,6 +251,8 @@ for (const [key, b] of base.rows) {
       base: b.output,
       head: h.output,
       delta: h.output - b.output,
+      gzipDelta: h.gzip - b.gzip,
+      brotliDelta: h.brotli - b.brotli,
       gzip: [b.gzip, h.gzip],
       brotli: [b.brotli, h.brotli],
       input: b.input,
@@ -264,7 +266,20 @@ for (const [key, b] of base.rows) {
 }
 for (const key of head.rows.keys()) if (!base.rows.has(key)) onlyOneSide++;
 
-const changed = compared.filter((f) => f.delta !== 0);
+const compressedChange = (row) => Math.max(Math.abs(row.gzipDelta), Math.abs(row.brotliDelta));
+const sizeChanged = (row) => row.delta !== 0 || compressedChange(row) > 0;
+const changed = compared.filter(sizeChanged);
+
+function sizeGroups(rows) {
+  return [
+    ["smaller", rows.filter((row) => row.delta < 0).sort((a, b) => a.delta - b.delta)],
+    ["larger", rows.filter((row) => row.delta > 0).sort((a, b) => b.delta - a.delta)],
+    ["compression-only", rows.filter((row) => row.delta === 0 && compressedChange(row) > 0)
+      .sort((a, b) => compressedChange(b) - compressedChange(a))],
+  ];
+}
+
+const fileGroups = sizeGroups(changed);
 
 // Pass counts, over files with a count on both sides. Files are ranked by
 // passes changed times input size: each pass walks the whole AST, so a pass
@@ -275,13 +290,13 @@ const passWork = (f) => Math.abs(passDelta(f)) * f.input;
 const byPassChange = (a, b) => passWork(b) - passWork(a) || a.key.localeCompare(b.key);
 const fewerPasses = counted.filter((f) => passDelta(f) < 0).sort(byPassChange);
 const morePasses = counted.filter((f) => passDelta(f) > 0).sort(byPassChange);
-const larger = changed.filter((f) => f.delta > 0).sort((a, b) => b.delta - a.delta);
-const smaller = changed.filter((f) => f.delta < 0).sort((a, b) => a.delta - b.delta);
 
-// The files `--list` hands to `size-emit`: the <n> that shrank most, then the
-// <n> that grew most.
 function listed(n) {
-  return [...smaller.slice(0, n), ...larger.slice(0, n)];
+  return fileGroups.flatMap(([, files]) => files.slice(0, n));
+}
+
+function diffLabel(file) {
+  return file.delta !== 0 ? delta(file.delta) : `gzip ${delta(file.gzipDelta)}, brotli ${delta(file.brotliDelta)}`;
 }
 
 const readOrNull = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
@@ -326,7 +341,7 @@ if (args["write-diffs"] !== undefined) {
     if (!result) return;
     // Stay well under the 255-byte file name limit on deep paths.
     const name = `${String(i + 1).padStart(2, "0")}-${f.key.replaceAll("/", "__").slice(-180)}.diff`;
-    fs.writeFileSync(path.join(outDir, name), `# ${f.key}: ${delta(f.delta)}, ${result.view} view\n${result.diff}`);
+    fs.writeFileSync(path.join(outDir, name), `# ${f.key}: ${diffLabel(f)}, ${result.view} view\n${result.diff}`);
   });
   process.exit(0);
 }
@@ -363,12 +378,15 @@ function passCell(files) {
 }
 
 function totalsRow(label, files) {
-  const changed = files.filter((f) => f.delta !== 0);
+  const changed = files.filter(sizeChanged);
   const smaller = changed.filter((f) => f.delta < 0).length;
+  const larger = changed.filter((f) => f.delta > 0).length;
+  const compressed = changed.length - smaller - larger;
+  const extra = compressed ? `, ${fmt(compressed)} compression-only` : "";
   return [
     label,
     fmt(files.length),
-    `${fmt(changed.length)}<br><sub>${fmt(smaller)} smaller, ${fmt(changed.length - smaller)} larger</sub>`,
+    `${fmt(changed.length)}<br><sub>${fmt(smaller)} smaller, ${fmt(larger)} larger${extra}</sub>`,
     sizeCell(sum(files, (f) => f.base), sum(files, (f) => f.head)),
     sizeCell(sum(files, (f) => f.gzip[0]), sum(files, (f) => f.gzip[1])),
     sizeCell(sum(files, (f) => f.brotli[0]), sum(files, (f) => f.brotli[1])),
@@ -376,13 +394,10 @@ function totalsRow(label, files) {
   ].join(" | ").replace(/^/, "| ").concat(" |");
 }
 
-const gzipDelta = (f) => f.gzip[1] - f.gzip[0];
-const brotliDelta = (f) => f.brotli[1] - f.brotli[0];
-
 function fileTable(files) {
   const rows = files.map(
     (f) =>
-      `| ${link(f.key, f.fileUrl)} | ${size(f.base)} | ${size(f.head)} | ${delta(f.delta)} | ${delta(gzipDelta(f))} | ${delta(brotliDelta(f))} |`,
+      `| ${link(f.key, f.fileUrl)} | ${size(f.base)} | ${size(f.head)} | ${delta(f.delta)} | ${delta(f.gzipDelta)} | ${delta(f.brotliDelta)} |`,
   );
   return [
     "| file | base | head | raw Δ | gzip -9 Δ | brotli q5 Δ |",
@@ -421,7 +436,7 @@ function inlineDiff(f, { view, diff }) {
   const body = shown.join("\n");
   const fence = "`".repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((run) => run.length + 1)));
   const tail = more > 0 ? `\n\n…${fmt(more)} more diff lines in the full diff.` : "";
-  return details(`${htmlLink(f.key, f.fileUrl)} ${delta(f.delta)} (${view} view)`, `${fence}diff\n${body}\n${fence}${tail}`);
+  return details(`${htmlLink(f.key, f.fileUrl)} ${diffLabel(f)} (${view} view)`, `${fence}diff\n${body}\n${fence}${tail}`);
 }
 
 const plural = (n, word) => `${fmt(n)} ${word}${n === 1 ? "" : "s"}`;
@@ -514,43 +529,37 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
       out.push(`**[Full report](${args["run-url"]})** (Test Minify Size summary): top files and packages each way, files whose pass count changed, and before/after diffs of the files that changed most.\n`);
     }
   } else if (changed.length > 0) {
-    if (smaller.length > 0) {
-      out.push(details(`Top ${Math.min(topFiles, smaller.length)} smaller files (of ${fmt(smaller.length)})`, fileTable(smaller.slice(0, topFiles))));
-    }
-    if (larger.length > 0) {
-      out.push(details(`Top ${Math.min(topFiles, larger.length)} larger files (of ${fmt(larger.length)})`, fileTable(larger.slice(0, topFiles))));
+    for (const [label, files] of fileGroups) {
+      const top = files.slice(0, topFiles);
+      if (top.length) out.push(details(`Top ${top.length} ${label} files (of ${fmt(files.length)})`, fileTable(top)));
     }
 
     const byPkg = new Map();
-    for (const f of compared) {
+    for (const f of changed) {
       const p = byPkg.get(f.pkg) ?? {
         pkg: f.pkg, pkgUrl: f.pkgUrl, files: 0, base: 0, head: 0, delta: 0, gzipDelta: 0, brotliDelta: 0,
       };
-      if (f.delta !== 0) {
-        p.files++;
-        p.base += f.base;
-        p.head += f.head;
-        p.delta += f.delta;
-      }
-      // Compressed sizes can change even when the raw byte count stays the same.
-      p.gzipDelta += gzipDelta(f);
-      p.brotliDelta += brotliDelta(f);
+      p.files++;
+      p.base += f.base;
+      p.head += f.head;
+      p.delta += f.delta;
+      p.gzipDelta += f.gzipDelta;
+      p.brotliDelta += f.brotliDelta;
       byPkg.set(f.pkg, p);
     }
-    const pkgs = [...byPkg.values()];
-    const pkgSmaller = pkgs.filter((p) => p.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, topPackages);
-    const pkgLarger = pkgs.filter((p) => p.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, topPackages);
-    if (pkgSmaller.length > 0) out.push(details(`Top ${pkgSmaller.length} smaller packages`, packageTable(pkgSmaller)));
-    if (pkgLarger.length > 0) out.push(details(`Top ${pkgLarger.length} larger packages`, packageTable(pkgLarger)));
+    for (const [label, packages] of sizeGroups([...byPkg.values()])) {
+      const top = packages.slice(0, topPackages);
+      if (top.length) out.push(details(`Top ${top.length} ${label} packages`, packageTable(top)));
+    }
 
     if (args.emitted && inlineDiffs > 0) {
-      const diffs = [...smaller.slice(0, inlineDiffs), ...larger.slice(0, inlineDiffs)]
+      const diffs = listed(inlineDiffs)
         .map((f) => [f, diffCache(f)])
         .filter(([, result]) => result)
         .map(([f, result]) => inlineDiff(f, result));
       if (diffs.length > 0) {
         const full = args["diffs-url"]
-          ? ` Full diffs for the top ${LIST_COUNT} files each way: [minify-size-diffs](${args["diffs-url"]}).`
+          ? ` Full diffs for the top ${LIST_COUNT} files per group: [minify-size-diffs](${args["diffs-url"]}).`
           : "";
         out.push(
           `**Output diffs.** Pretty-printed before/after of the files that changed most.${full}\n`,
