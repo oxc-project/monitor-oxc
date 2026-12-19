@@ -25,7 +25,7 @@ module_name_repetitions = "allow"
 [dependencies]
 oxc = { path = "../oxc/crates/oxc", features = ["full"] }
 oxc_formatter = { path = "../oxc/crates/oxc_formatter", features = ["detect_code_removal"] }
-walkdir = "2.5.0"
+walkdir = "3.0.0"
 rayon = "1.10"
 similar = "3.0.0"
 console = "0.16.0"
