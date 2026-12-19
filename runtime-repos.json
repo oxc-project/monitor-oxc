@@ -61,15 +61,19 @@
   {
     "name": "solid",
     "repo": "solidjs/solid",
-    "sha": "bc50fe5649ba4fb1ef33f26643dba56c1c002b56",
+    "sha": "1b25ba451e1c14dd7a70415d8d41ab4509f93bb1",
     "sources": [
       "packages/solid/src/**/*.ts",
-      "packages/solid/store/src/**/*.ts",
-      "packages/solid/web/src/**/*.ts"
+      "packages/signals/src/**/*.ts",
+      "packages/web/src/**/*.ts"
     ],
-    "ignore": [],
-    "install": "pnpm install --frozen-lockfile && pnpm -F solid-js add @oxc-project/runtime@$OXC_RUNTIME_VERSION",
-    "test": "pnpm -F solid-js test",
-    "notes": "pnpm monorepo (pnpm@9.15.0). packages/solid/vite.config.mjs aliases solid-js -> packages/solid/src, solid-js/web -> web/src, solid-js/jsx-runtime -> src/jsx; the tests import ../src directly, so tests execute the minified SOURCE; no build needed. sources cover src + store/src + web/src, matching the repo's own vitest coverage `include` (the trees the spec/tsx suites exercise). test runs only the solid-js package's `vitest run` (via `-F solid-js`), skipping test-types (tsc --project, a type gate that fails on stripped types) and the sibling workspace packages. install adds @oxc-project/runtime for the transformer's lowered helper imports. Processed 23 files; 482 tests / 27 files pass on minified source."
+    "ignore": [
+      "packages/signals/src/core/dev.ts",
+      "packages/signals/src/core/types.ts",
+      "packages/web/src/server.ts"
+    ],
+    "install": "export pnpm_config_enable_global_virtual_store=false && pnpm install --frozen-lockfile && pnpm add -w @oxc-project/runtime@$OXC_RUNTIME_VERSION && pnpm -F @solidjs/compiler build:debug && pnpm exec turbo run build --filter=@solidjs/web --filter=@solidjs/universal && touch packages/web/jsx/jsx.js",
+    "test": "pnpm -F @solidjs/signals exec node --expose-gc node_modules/vitest/vitest.mjs run tests/gc.test.ts -t 'a kept dispose function' && pnpm -F @solidjs/signals test --exclude rules-index.test.ts && pnpm --dir packages/solid test && pnpm -F @solidjs/web test",
+    "notes": "Solid 2 moved reactivity and stores into @solidjs/signals. Its createRoot retention test needs --expose-gc. Build the native JSX compiler and workspace dependencies before stripping types. Use a local virtual store so the tree-shaking test does not count runtime helpers under /store/ as Solid store code. The transform keeps a side-effect import for the declaration-only web/jsx/jsx.js. Diagnostics, cross-package and hydration tests read declarations or REPLACE_SCRIPT directly from the ignored files. Skip rules-index.test.ts because it scans source comments."
   }
 ]
