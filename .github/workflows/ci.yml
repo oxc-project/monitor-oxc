@@ -28,13 +28,16 @@ on:
         default: 'main'
 
 concurrency:
-  # Pushes to main share one group (`github.ref`) and cancel the superseded
-  # in-progress run, so back-to-back merges don't stack full CI runs. PR runs
-  # keep their per-PR group; schedule/dispatch runs keep the per-sha group
-  # with no cancellation (concurrent oxc-PR dispatches must queue, not cancel
-  # each other).
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref || github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.ref_name != 'main' || github.event_name == 'push' }}
+  # Dispatches share monitor-oxc's SHA with scheduled runs. GitHub replaces
+  # pending runs in the same group, so group by Oxc PR and isolate manual runs.
+  group: >-
+    ${{ github.workflow }}-${{
+      (inputs.issue-number && format('oxc-pr-{0}', inputs.issue-number)) ||
+      (github.event_name == 'workflow_dispatch' && format('manual-{0}', github.run_id)) ||
+      (github.event_name == 'schedule' && github.sha) ||
+      github.ref
+    }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   status:
