@@ -2,7 +2,7 @@
   {
     "name": "es-toolkit",
     "repo": "toss/es-toolkit",
-    "sha": "4840338762ed6b23220b72315243822ddb8bb01e",
+    "sha": "d1d1a4e964e087425f386ea04ebebfc6e034c775",
     "sources": [
       "src/**/*.ts"
     ],
@@ -33,7 +33,7 @@
   {
     "name": "vue",
     "repo": "vuejs/core",
-    "sha": "5cef53d1a8de26cde91e4d2ee0ac26104875679e",
+    "sha": "c38f697f17840716c2ce6cdaba26ed7853b1c1e3",
     "sources": [
       "packages/*/src/**/*.ts"
     ],
