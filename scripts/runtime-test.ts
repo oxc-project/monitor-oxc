@@ -1,6 +1,6 @@
 // Differential runtime harness for `runtime-repos.json` entries.
 //
-// Usage: node scripts/runtime-test.mjs <install|baseline|test> <name> <dir> [config]
+// Usage: node scripts/runtime-test.ts <install|baseline|test> <name> <dir> [config]
 //
 //   install  — run the repo's install command.
 //   baseline — run the repo's test suite once (untouched sources).
@@ -16,12 +16,18 @@ const [mode, name, dir, configPath = "runtime-repos.json"] = process.argv.slice(
 
 if (!["install", "baseline", "test"].includes(mode) || !name || !dir) {
   console.error(
-    "usage: node scripts/runtime-test.mjs <install|baseline|test> <name> <dir> [config]",
+    "usage: node scripts/runtime-test.ts <install|baseline|test> <name> <dir> [config]",
   );
   process.exit(2);
 }
 
-const repos = JSON.parse(fs.readFileSync(configPath, "utf8"));
+interface RuntimeRepo {
+  name: string;
+  install: string;
+  test: string;
+}
+
+const repos: RuntimeRepo[] = JSON.parse(fs.readFileSync(configPath, "utf8"));
 const repo = repos.find((r) => r.name === name);
 if (!repo) {
   console.error(`no repo named \`${name}\` in ${configPath}`);
@@ -32,15 +38,15 @@ if (!repo) {
 // committed lockfile (kept fresh by renovate), so install commands don't
 // float on the registry's `latest` tag: a publish between the weekly bump
 // run and a later CI run would otherwise change this oracle's inputs.
-const runtimeVersionMatch = fs
+const runtimeVersion = fs
   .readFileSync("pnpm-lock.yaml", "utf8")
-  .match(/'@oxc-project\/runtime':\s*\n\s*specifier:[^\n]*\n\s*version:\s*(\S+)/);
-if (!runtimeVersionMatch) {
+  .match(/'@oxc-project\/runtime':\s*\n\s*specifier:[^\n]*\n\s*version:\s*(\S+)/)?.[1];
+if (!runtimeVersion) {
   console.error("could not resolve @oxc-project/runtime from pnpm-lock.yaml");
   process.exit(2);
 }
 
-function run(command) {
+function run(command: string) {
   console.log(`$ ${command}`);
   const { status } = spawnSync(command, {
     cwd: dir,
@@ -51,7 +57,7 @@ function run(command) {
       // Lets install/test commands reference committed fixtures (e.g.
       // "$MONITOR_ROOT/fixtures/runtime/...") regardless of where the clone is.
       MONITOR_ROOT: process.cwd(),
-      OXC_RUNTIME_VERSION: runtimeVersionMatch[1],
+      OXC_RUNTIME_VERSION: runtimeVersion,
     },
   });
   return status === 0;
