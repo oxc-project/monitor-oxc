@@ -35,7 +35,8 @@ pub struct Driver {
     pub path: PathBuf,
     pub errors: Vec<OxcDiagnostic>,
     /// Peephole passes the compressor ran on the last file, or `None` when
-    /// it did not run. Set from `compress`, which only gets `&self`.
+    /// it did not run. Set from `compress` and from `dce`, which only get
+    /// `&self`.
     pub passes: Cell<Option<u8>>,
 }
 
@@ -129,7 +130,8 @@ impl Driver {
         source_type: SourceType,
     ) -> Result<String, Vec<Diagnostic>> {
         if self.dce {
-            return Ok(Self::dce(source_text, source_type));
+            self.passes.set(None);
+            return Ok(self.dce(source_text, source_type));
         }
         self.path = source_path.to_path_buf();
         self.passes.set(None);
@@ -154,11 +156,15 @@ impl Driver {
         }
     }
 
-    pub fn dce(source_text: &str, source_type: SourceType) -> String {
+    pub fn dce(&self, source_text: &str, source_type: SourceType) -> String {
         let allocator = Allocator::default();
         let mut ret = Parser::new(&allocator, source_text, source_type).parse();
         let program = &mut ret.program;
-        Compressor::new(&allocator).dead_code_elimination(program, CompressOptions::dce());
+        let iterations =
+            Compressor::new(&allocator).dead_code_elimination(program, CompressOptions::dce());
+        // Same convention as `compress`: the return value is passes after the
+        // first, and the compressor always runs one.
+        self.passes.set(Some(iterations.saturating_add(1)));
         Codegen::new().build(program).code
     }
 }
@@ -188,5 +194,18 @@ mod tests {
 
         assert!(output.contains("@__PURE__"));
         assert!(!output.contains("ordinary"));
+    }
+
+    #[test]
+    fn dce_records_peephole_passes() {
+        let mut driver = Driver { dce: true, ..Driver::default() };
+        driver
+            .run(
+                Path::new("fixture.js"),
+                "const unused = 1; export const value = 2;",
+                SourceType::default(),
+            )
+            .unwrap();
+        assert!(driver.passes.get().is_some_and(|passes| passes >= 1));
     }
 }

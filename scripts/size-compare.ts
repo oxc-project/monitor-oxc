@@ -32,16 +32,19 @@
 // files and packages, output diffs and fixed files.
 //
 // TSV rows are `path \t input_bytes \t status \t output_bytes \t gzip_bytes \t
-// brotli_bytes \t passes \t detail` with
-// status OK | INVALID | ERR | PANIC (see src/size.rs). Only files that are OK
-// on both sides count toward sizes; OK -> non-OK transitions are listed as new
-// failures.
+// brotli_bytes \t passes \t dce_passes \t detail` with
+// status OK | INVALID | ERR | PANIC (see src/size.rs). Older 8-column
+// artifacts omit `dce_passes`; those DCE counts are treated as missing.
+// Only files that are OK on both sides count toward sizes; OK -> non-OK
+// transitions are listed as new failures.
 //
-// `passes` is the number of peephole passes the compressor's fixed-point loop
-// ran on the file. Output can stay byte-identical while a PR changes how many
-// passes it takes to get there, so both outputs also report pass counts:
-// totals, files that need fewer or more passes, and (full report) the
-// distribution and the files that changed most. Exit 0 whenever a report is printed: this job reports, it never
+// `passes` is the number of peephole passes the full-minify compressor's
+// fixed-point loop ran on the file. `dce_passes` is the same count for
+// `CompressOptions::dce()`. Output can stay byte-identical while a PR changes
+// how many passes it takes to get there, so both outputs also report pass
+// counts: totals, files that need fewer or more passes, and (full report) the
+// distribution and the files that changed most. Compressor and DCE counts
+// are summarised separately. Exit 0 whenever a report is printed: this job reports, it never
 // gates. Exit 2 on usage errors.
 
 import { spawnSync } from "node:child_process";
@@ -62,6 +65,8 @@ interface Measurement {
   gzip: number;
   brotli: number;
   passes: number | null;
+  dcePasses: number | null;
+  hasDcePasses: boolean;
   detail: string;
 }
 
@@ -85,9 +90,13 @@ interface FileChange extends SizeChange {
   gzip: [number, number];
   brotli: [number, number];
   passes: [number | null, number | null];
+  dcePasses: [number | null, number | null];
+  dceFailed: [boolean, boolean];
+  dceDetail: [string, string];
 }
 
 type CountedFile = FileChange & { passes: [number, number] };
+type CountedDceFile = FileChange & { dcePasses: [number, number] };
 type PackageChange = SizeChange & { files: number };
 type OutputDiff = { view: string; diff: string };
 
@@ -252,7 +261,11 @@ function readTsv(file: string) {
     const [, input, rawStatus, output, gzip, brotli] = fields;
     const file = clean(fields[0], 1000);
     const passes = /^\d{1,3}$/.test(fields[6] ?? "") ? Number(fields[6]) : null;
-    const detail = clean(fields[7] ?? "", 300);
+    // New rows insert `dce_passes` before `detail`. An 8-column artifact has
+    // no DCE count; leave it missing rather than treating `detail` as a count.
+    const hasDcePasses = fields.length >= 9;
+    const dcePasses = hasDcePasses && /^\d{1,3}$/.test(fields[7] ?? "") ? Number(fields[7]) : null;
+    const detail = clean(hasDcePasses ? (fields[8] ?? "") : (fields[7] ?? ""), 300);
     const status = STATUSES.has(rawStatus) ? rawStatus : "ERR";
     const { pkg, key, pkgUrl, fileUrl } = splitPath(file);
     if (rows.has(key)) {
@@ -271,6 +284,8 @@ function readTsv(file: string) {
       gzip: Number(gzip),
       brotli: Number(brotli),
       passes,
+      dcePasses,
+      hasDcePasses,
       detail,
     });
   }
@@ -306,6 +321,12 @@ for (const [key, b] of base.rows) {
       brotli: [b.brotli, h.brotli],
       input: b.input,
       passes: [b.passes, h.passes],
+      dcePasses: [b.dcePasses, h.dcePasses],
+      dceFailed: [
+        b.status === "OK" && b.hasDcePasses && b.dcePasses === null,
+        h.status === "OK" && h.hasDcePasses && h.dcePasses === null,
+      ],
+      dceDetail: [b.detail, h.detail],
     });
   } else if (b.status === "OK") {
     newFailures.push({ key, fileUrl: h.fileUrl, status: h.status, detail: h.detail });
@@ -343,6 +364,19 @@ const passWork = (f: CountedFile) => Math.abs(passDelta(f)) * f.input;
 const byPassChange = (a: CountedFile, b: CountedFile) => passWork(b) - passWork(a) || a.key.localeCompare(b.key);
 const fewerPasses = counted.filter((f) => passDelta(f) < 0).sort(byPassChange);
 const morePasses = counted.filter((f) => passDelta(f) > 0).sort(byPassChange);
+
+function hasDcePassCounts(f: FileChange): f is CountedDceFile {
+  return f.dcePasses[0] !== null && f.dcePasses[1] !== null;
+}
+
+const dceCounted = compared.filter(hasDcePassCounts);
+const dcePassDelta = (f: CountedDceFile) => f.dcePasses[1] - f.dcePasses[0];
+const dcePassWork = (f: CountedDceFile) => Math.abs(dcePassDelta(f)) * f.input;
+const byDcePassChange = (a: CountedDceFile, b: CountedDceFile) =>
+  dcePassWork(b) - dcePassWork(a) || a.key.localeCompare(b.key);
+const fewerDcePasses = dceCounted.filter((f) => dcePassDelta(f) < 0).sort(byDcePassChange);
+const moreDcePasses = dceCounted.filter((f) => dcePassDelta(f) > 0).sort(byDcePassChange);
+const dceFailures = compared.filter((f) => f.dceFailed[1] && !f.dceFailed[0]);
 
 function listed(n: number) {
   return fileGroups.flatMap(([, files]) => files.slice(0, n));
@@ -520,19 +554,42 @@ function passSummary() {
   );
 }
 
+function dcePassSummary() {
+  if (dceCounted.length === 0) return null;
+  const total = (i: 0 | 1) => sum(dceCounted, (f) => f.dcePasses[i]);
+  const weighted = (i: 0 | 1) => sum(dceCounted, (f) => f.input * f.dcePasses[i]);
+  const [baseTotal, headTotal] = [total(0), total(1)];
+  if (fewerDcePasses.length === 0 && moreDcePasses.length === 0) return null;
+  const parts = [];
+  if (fewerDcePasses.length > 0) parts.push(`${plural(fewerDcePasses.length, "file")} need fewer`);
+  if (moreDcePasses.length > 0) parts.push(`${plural(moreDcePasses.length, "file")} need more`);
+  const change = headTotal - baseTotal;
+  const weightedChange = weighted(1) - weighted(0);
+  return (
+    `**DCE passes:** ${parts.join(", ")}. ` +
+    `Total ${fmt(baseTotal)} → ${fmt(headTotal)} (${signed(change)}, ${pct(change, baseTotal)}); ` +
+    `weighted by input size ${pct(weightedChange, weighted(0))}.\n`
+  );
+}
+
 function passFileTable(files: CountedFile[]) {
   const rows = files.map((f) => `| ${link(f.key, f.fileUrl)} | ${size(f.input)} | ${f.passes[0]} | ${f.passes[1]} | ${signed(passDelta(f))} |`);
   return ["| file | input | base passes | head passes | Δ |", "|---|---:|---:|---:|---:|", ...rows].join("\n");
 }
 
+function dcePassFileTable(files: CountedDceFile[]) {
+  const rows = files.map((f) => `| ${link(f.key, f.fileUrl)} | ${size(f.input)} | ${f.dcePasses[0]} | ${f.dcePasses[1]} | ${signed(dcePassDelta(f))} |`);
+  return ["| file | input | base passes | head passes | Δ |", "|---|---:|---:|---:|---:|", ...rows].join("\n");
+}
+
 // Files per pass count on each side.
-function passDistribution() {
+function passDistribution(passPairs: [number, number][] = counted.map((f) => f.passes)) {
   const counts = new Map<number, [number, number]>();
-  for (const f of counted) {
-    for (const i of [0, 1]) {
-      const row = counts.get(f.passes[i]) ?? [0, 0];
+  for (const passes of passPairs) {
+    for (const i of [0, 1] as const) {
+      const row = counts.get(passes[i]) ?? [0, 0];
       row[i]++;
-      counts.set(f.passes[i], row);
+      counts.set(passes[i], row);
     }
   }
   const rows = [...counts.entries()]
@@ -559,12 +616,33 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }: Re
   }
 
   const passesChanged = fewerPasses.length > 0 || morePasses.length > 0;
-  if (changed.length === 0 && !passesChanged) {
+  const dcePassesChanged = fewerDcePasses.length > 0 || moreDcePasses.length > 0;
+  if (dceFailures.length > 0) {
+    const shown = dceFailures.slice(0, maxFailures);
+    const more = dceFailures.length - shown.length;
+    const rows = shown.map(
+      (f) => `| ${link(f.key, f.fileUrl)} | ${f.dceDetail[1] ? code(stripAnsi(f.dceDetail[1])) : ""} |`,
+    );
+    out.push(
+      `> [!CAUTION]\n> **${fmt(dceFailures.length)} file${dceFailures.length === 1 ? "" : "s"} minified on head but DCE did not finish.**\n`,
+      ["| file | detail |", "|---|---|", ...rows].join("\n") +
+        (more > 0 ? `\n\n…and ${fmt(more)} more in ${summary ? "the full report" : "the \`minify-size\` artifact"}.` : "") +
+        "\n",
+    );
+  }
+  if (changed.length === 0 && !passesChanged && !dcePassesChanged) {
     out.push(`No size or compressor pass change across ${fmt(compared.length)} files.\n`);
   } else {
+    let unchanged =
+      `**No size change across ${fmt(compared.length)} files; compressor pass counts changed.**\n`;
+    if (!passesChanged && dcePassesChanged) {
+      unchanged = `**No size change across ${fmt(compared.length)} files; DCE pass counts changed.**\n`;
+    } else if (passesChanged && dcePassesChanged) {
+      unchanged = `**No size change across ${fmt(compared.length)} files; compressor and DCE pass counts changed.**\n`;
+    }
     out.push(
       changed.length === 0
-        ? `**No size change across ${fmt(compared.length)} files; compressor pass counts changed.**\n`
+        ? unchanged
         : `**${fmt(changed.length)} of ${fmt(compared.length)} files changed size.**\n`,
       "| | files | changed | raw | gzip -9 | brotli q5 | compressor passes |",
       "|---|---:|---:|---:|---:|---:|---:|",
@@ -576,13 +654,15 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }: Re
 
   const passes = passSummary();
   if (passes) out.push(passes);
+  const dcePasses = dcePassSummary();
+  if (dcePasses) out.push(dcePasses);
   if (summary) {
     if (fixed.length > 0) {
       const one = fixed.length === 1;
       out.push(`${fmt(fixed.length)} file${one ? "" : "s"} that failed on base now minif${one ? "ies" : "y"} on head.\n`);
     }
     if (args["run-url"]) {
-      out.push(`**[Full report](${args["run-url"]})** (Test Minify Size summary): top files and packages each way, files whose pass count changed, and before/after diffs of the files that changed most.\n`);
+      out.push(`**[Full report](${args["run-url"]})** (Test Minify Size summary): top files and packages each way, files whose compressor or DCE pass count changed, and before/after diffs of the files that changed most.\n`);
     }
   } else if (changed.length > 0) {
     for (const [label, files] of fileGroups) {
@@ -635,13 +715,23 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }: Re
     out.push(details("Files by pass count", passDistribution()));
   }
 
+  if (!summary && (fewerDcePasses.length > 0 || moreDcePasses.length > 0)) {
+    if (fewerDcePasses.length > 0) {
+      out.push(details(`Top ${Math.min(topFiles, fewerDcePasses.length)} files needing fewer DCE passes, by input size × passes (of ${fmt(fewerDcePasses.length)})`, dcePassFileTable(fewerDcePasses.slice(0, topFiles))));
+    }
+    if (moreDcePasses.length > 0) {
+      out.push(details(`Top ${Math.min(topFiles, moreDcePasses.length)} files needing more DCE passes, by input size × passes (of ${fmt(moreDcePasses.length)})`, dcePassFileTable(moreDcePasses.slice(0, topFiles))));
+    }
+    out.push(details("Files by DCE pass count", passDistribution(dceCounted.map((f) => f.dcePasses))));
+  }
+
   if (!summary && fixed.length > 0) {
     const shown = fixed.slice(0, maxFailures);
     out.push(details(`${fmt(fixed.length)} file${fixed.length === 1 ? "" : "s"} failed on base but minify on head`, failureTable(shown, "base")));
   }
 
   const notes = [
-    "Output bytes of oxc's full minify pipeline (compress + mangle + whitespace) over monitor-oxc's `node_modules` corpus; gzip and brotli compress each file on its own and are summed. Passes count the compressor's peephole fixed-point loop per file. Sizes and passes only: correctness is in the Monitor Oxc comment.",
+    "Output bytes of oxc's full minify pipeline (compress + mangle + whitespace) over monitor-oxc's `node_modules` corpus; gzip and brotli compress each file on its own and are summed. Compressor passes count the full minify peephole fixed-point loop per file. DCE passes count `CompressOptions::dce()`. Sizes and passes only: correctness is in the Monitor Oxc comment.",
   ];
   const collapsed = Math.max(base.duplicates, head.duplicates);
   if (collapsed > 0) {

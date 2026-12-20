@@ -13,23 +13,30 @@ use oxc::span::SourceType;
 use rayon::prelude::*;
 
 use crate::{
-    Case, Diagnostic, Driver, NodeModulesRunner, compressor::CompressorRunner,
+    Case, Diagnostic, Driver, NodeModulesRunner, compressor::CompressorRunner, dce::DceRunner,
     minifier::MinifierRunner,
 };
 
 /// Minify every JS file once with the full pipeline (compress + mangle +
 /// whitespace) and write one row per file, in walk order:
 ///
-/// `path \t input_bytes \t status \t output_bytes \t gzip_bytes \t brotli_bytes \t passes \t detail`
+/// `path \t input_bytes \t status \t output_bytes \t gzip_bytes \t brotli_bytes \t passes \t dce_passes \t detail`
 ///
 /// `status` is `OK`, `INVALID` (the output fails to re-parse), `ERR` (the
 /// minifier reported diagnostics) or `PANIC`. The three size columns are `-`
 /// for `ERR` and `PANIC`. `passes` is how many peephole passes the
-/// compressor's fixed-point loop ran, or `-` when it did not finish. Unlike the other cases this never writes into
-/// `node_modules`.
+/// compressor's fixed-point loop ran, or `-` when it did not finish.
+/// `dce_passes` is the same count for `CompressOptions::dce()` (the DCE
+/// suite's path), or `-` when DCE did not finish. A DCE panic or error is
+/// written into `detail` (`DCE PANIC: …` / `DCE ERR: …`) so it stays visible
+/// without changing the minify `status`. DCE output sizes are omitted: a
+/// correct DCE change keeps those bytes identical. Unlike the other cases
+/// this never writes into `node_modules`.
 ///
 /// The base binary compiles this file against an older oxc commit, so it only
 /// uses oxc through `Driver` (and `SourceType::from_path` in `emit`).
+/// `dead_code_elimination` already returns the iteration count on current oxc
+/// main, so both sides can record DCE passes.
 pub fn run(runner: &NodeModulesRunner, out: &Path) -> ExitCode {
     let rows = runner
         .files
@@ -44,7 +51,7 @@ pub fn run(runner: &NodeModulesRunner, out: &Path) -> ExitCode {
                 (Ok(_), Some(passes)) => passes.to_string(),
                 _ => "-".to_string(),
             };
-            let (status, sizes, detail) = match result {
+            let (status, sizes, mut detail) = match result {
                 // Re-parse through a plain `Driver` so the same source type,
                 // parse options and diagnostic filters apply.
                 Ok(Ok(code)) => {
@@ -66,8 +73,23 @@ pub fn run(runner: &NodeModulesRunner, out: &Path) -> ExitCode {
                     ("PANIC", "-\t-\t-".to_string(), first_line(panic_message(&*payload)))
                 }
             };
+            let mut dce_driver = DceRunner.driver();
+            let dce_result = catch_unwind(AssertUnwindSafe(|| {
+                dce_driver.run(&source.path, &source.source_text, source.source_type)
+            }));
+            let dce_passes = match (&dce_result, dce_driver.passes.get()) {
+                (Ok(Ok(_)), Some(passes)) => passes.to_string(),
+                _ => "-".to_string(),
+            };
+            if let Some(dce_detail) = dce_failure_detail(&dce_result) {
+                if detail.is_empty() {
+                    detail = dce_detail;
+                } else {
+                    detail = format!("{detail}; {dce_detail}");
+                }
+            }
             format!(
-                "{}\t{}\t{status}\t{sizes}\t{passes}\t{detail}\n",
+                "{}\t{}\t{status}\t{sizes}\t{passes}\t{dce_passes}\t{detail}\n",
                 source.path.display(),
                 source.source_text.len()
             )
@@ -141,6 +163,18 @@ fn brotli_size(code: &str) -> usize {
 
 fn first_diagnostic(diagnostics: &[Diagnostic]) -> String {
     diagnostics.first().map_or_else(String::new, |d| first_line(&d.message))
+}
+
+/// DCE currently returns `Ok` unless it panics; keep an `ERR` path so a
+/// future diagnostic is not written as a silent `-`.
+fn dce_failure_detail(
+    result: &Result<Result<String, Vec<Diagnostic>>, Box<dyn Any + Send>>,
+) -> Option<String> {
+    match result {
+        Ok(Ok(_)) => None,
+        Ok(Err(diagnostics)) => Some(format!("DCE ERR: {}", first_diagnostic(diagnostics))),
+        Err(payload) => Some(format!("DCE PANIC: {}", first_line(panic_message(&**payload)))),
+    }
 }
 
 fn panic_message(payload: &(dyn Any + Send)) -> &str {
