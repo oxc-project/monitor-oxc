@@ -11,7 +11,7 @@ use crate::{Diagnostic, Driver, transformer};
 
 /// Entry in `runtime-repos.json`. Only the fields the minifier needs are
 /// deserialized; `repo` / `sha` / `install` / `test` / `notes` are consumed
-/// by CI and `scripts/runtime-test.mjs`.
+/// by CI and `scripts/runtime-test.ts`.
 #[derive(Deserialize)]
 struct RepoConfig {
     name: String,

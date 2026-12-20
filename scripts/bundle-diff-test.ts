@@ -1,7 +1,7 @@
 // Differential oracle over bundled CLI tools (see
 // docs/superpowers/specs/2026-07-07-bundle-diff-oracle-design.md).
 //
-// Usage: node scripts/bundle-diff-test.mjs [--config <path>] [name ...]
+// Usage: node scripts/bundle-diff-test.ts [--config <path>] [name ...]
 //
 // Per tool: run twice unminified (determinism gate), minify the bundle in
 // place via `runtime-minify`, run again, byte-diff stdout/stderr/exit code
@@ -13,9 +13,19 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 
+interface Tool {
+  name: string;
+  dir: string;
+  sources: string[];
+  run: string;
+}
+
+type ToolResult = ReturnType<typeof runTool>;
+type BundleSize = ReturnType<typeof bundleSizes>;
+
 const args = process.argv.slice(2);
 let configPath = "bundle-tools.json";
-const names = [];
+const names: string[] = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--config") {
     configPath = args[++i];
@@ -25,17 +35,17 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
-function usage() {
-  console.error("usage: node scripts/bundle-diff-test.mjs [--config <path>] [name ...]");
+function usage(): never {
+  console.error("usage: node scripts/bundle-diff-test.ts [--config <path>] [name ...]");
   process.exit(2);
 }
 
 const bin = process.env.MONITOR_OXC_BIN ?? "./monitor-oxc";
-let tools;
+let tools: Tool[];
 try {
   tools = JSON.parse(fs.readFileSync(configPath, "utf8"));
 } catch (err) {
-  console.error(`failed to read ${configPath}: ${err.message}`);
+  console.error(`failed to read ${configPath}: ${err instanceof Error ? err.message : err}`);
   process.exit(2);
 }
 if (!Array.isArray(tools)) {
@@ -53,7 +63,7 @@ const selected = names.length === 0 ? tools : names.map((name) => {
 
 // Minimal glob for the `sources` patterns we use (`a/b.js`, `dir/*.js`,
 // `dir/**/*.js`) — avoids fs.globSync's experimental warning.
-function globMatch(pattern, rel) {
+function globMatch(pattern: string, rel: string) {
   const re = new RegExp(
     "^" +
       pattern
@@ -70,7 +80,7 @@ function globMatch(pattern, rel) {
   return re.test(rel);
 }
 
-function listFiles(dir) {
+function listFiles(dir: string) {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true, recursive: true })) {
     if (entry.isFile()) {
@@ -80,7 +90,7 @@ function listFiles(dir) {
   return out;
 }
 
-function bundleFiles(tool) {
+function bundleFiles(tool: Tool) {
   if (!fs.existsSync(tool.dir)) {
     console.error(`${tool.name}: dir not found: ${tool.dir}`);
     process.exit(2);
@@ -95,7 +105,7 @@ function bundleFiles(tool) {
   return rels.map((rel) => path.join(tool.dir, rel));
 }
 
-function runTool(tool) {
+function runTool(tool: Tool) {
   const outdir = fs.mkdtempSync(path.join(os.tmpdir(), "bundle-diff-"));
   const command = tool.run.replaceAll("OUTDIR", outdir);
   const { status, stdout, stderr } = spawnSync(command, {
@@ -103,7 +113,7 @@ function runTool(tool) {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
-  const files = {};
+  const files: Record<string, string> = {};
   for (const rel of listFiles(outdir).sort()) {
     files[rel] = fs.readFileSync(path.join(outdir, rel), "utf8");
   }
@@ -111,7 +121,7 @@ function runTool(tool) {
   return { status, stdout, stderr, files };
 }
 
-function firstDivergence(label, expected, actual) {
+function firstDivergence(label: string, expected: string, actual: string) {
   if (expected === actual) return null;
   const e = expected.split("\n");
   const a = actual.split("\n");
@@ -123,12 +133,12 @@ function firstDivergence(label, expected, actual) {
   return `${label} differs`;
 }
 
-function compare(expected, actual) {
+function compare(expected: ToolResult, actual: ToolResult) {
   const diffs = [];
   if (expected.status !== actual.status) {
     diffs.push(`exit code: expected ${expected.status}, actual ${actual.status}`);
   }
-  for (const stream of ["stdout", "stderr"]) {
+  for (const stream of ["stdout", "stderr"] as const) {
     const d = firstDivergence(stream, expected[stream], actual[stream]);
     if (d) diffs.push(d);
   }
@@ -146,7 +156,7 @@ function compare(expected, actual) {
   return diffs;
 }
 
-function bundleSizes(files) {
+function bundleSizes(files: string[]) {
   let raw = 0;
   let gzip = 0;
   for (const file of files) {
@@ -157,16 +167,16 @@ function bundleSizes(files) {
   return { raw, gzip };
 }
 
-function sizeLine(before, after) {
-  const n = (v) => v.toLocaleString("en-US");
-  const pct = (a, b) => `${(((b - a) / a) * 100).toFixed(1)}%`;
+function sizeLine(before: BundleSize, after: BundleSize) {
+  const n = (v: number) => v.toLocaleString("en-US");
+  const pct = (a: number, b: number) => `${(((b - a) / a) * 100).toFixed(1)}%`;
   return (
     `raw ${n(before.raw)} -> ${n(after.raw)} bytes (${pct(before.raw, after.raw)}), ` +
     `gzip ${n(before.gzip)} -> ${n(after.gzip)} bytes (${pct(before.gzip, after.gzip)})`
   );
 }
 
-function saveArtifacts(tool, expected, actual, minifiedPaths) {
+function saveArtifacts(tool: Tool, expected: ToolResult, actual: ToolResult, minifiedPaths: string[]) {
   const dir = path.join("bundle-diff-artifacts", tool.name);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });

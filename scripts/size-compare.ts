@@ -3,12 +3,12 @@
 // for the run's summary page.
 //
 // Usage:
-//   node scripts/size-compare.mjs --base base.tsv --head head.tsv \
+//   node scripts/size-compare.ts --base base.tsv --head head.tsv \
 //     --base-sha <sha> --head-sha <sha> --base-ref <branch> --head-ref <branch> --run-url <url> \
 //     [--build-result <result> --base-ok <bool> --base-exit <code> --head-exit <code>] \
 //     [--emitted <dir> --diffs-url <url>] [--full size-report.md] > size-comment.md
-//   node scripts/size-compare.mjs --base base.tsv --head head.tsv --list <n> > paths.txt
-//   node scripts/size-compare.mjs --base base.tsv --head head.tsv --emitted <dir> --write-diffs <dir>
+//   node scripts/size-compare.ts --base base.tsv --head head.tsv --list <n> > paths.txt
+//   node scripts/size-compare.ts --base base.tsv --head head.tsv --emitted <dir> --write-diffs <dir>
 //
 // `--list` prints the full paths of the <n> files that shrank most and the <n>
 // that grew most, plus up to <n> compression-only changes. `--emitted` points at a
@@ -50,6 +50,55 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+interface Measurement {
+  key: string;
+  pkg: string;
+  file: string;
+  pkgUrl: string;
+  fileUrl: string;
+  input: number;
+  status: string;
+  output: number;
+  gzip: number;
+  brotli: number;
+  passes: number | null;
+  detail: string;
+}
+
+type Failure = Pick<Measurement, "key" | "fileUrl" | "status" | "detail">;
+
+interface SizeChange {
+  pkg: string;
+  pkgUrl: string;
+  base: number;
+  head: number;
+  delta: number;
+  gzipDelta: number;
+  brotliDelta: number;
+}
+
+interface FileChange extends SizeChange {
+  key: string;
+  file: string;
+  fileUrl: string;
+  input: number;
+  gzip: [number, number];
+  brotli: [number, number];
+  passes: [number | null, number | null];
+}
+
+type CountedFile = FileChange & { passes: [number, number] };
+type PackageChange = SizeChange & { files: number };
+type OutputDiff = { view: string; diff: string };
+
+interface ReportOptions {
+  summary: boolean;
+  topFiles: number;
+  topPackages: number;
+  maxFailures: number;
+  inlineDiffs: number;
+}
+
 const MARKER = "<!-- monitor-oxc-size -->";
 // GitHub caps comments at 65,536 characters and step summaries at 1 MiB.
 const MAX_COMMENT = 60_000;
@@ -90,24 +139,24 @@ if (!args.base || !args.head) {
   process.exit(2);
 }
 
-const fmt = (n) => n.toLocaleString("en-US");
-const signed = (n) => (n > 0 ? `+${fmt(n)}` : fmt(n));
+const fmt = (n: number) => n.toLocaleString("en-US");
+const signed = (n: number) => (n > 0 ? `+${fmt(n)}` : fmt(n));
 // Changes stay exact (small ones are the point); absolute sizes read as
 // decimal units, like oxc's minsize snapshot.
-const delta = (n) => `${signed(n)} B`;
-function size(n) {
+const delta = (n: number) => `${signed(n)} B`;
+function size(n: number) {
   if (n < 1000) return `${n} B`;
   const [value, unit] = n < 1e6 ? [n / 1e3, "kB"] : n < 1e9 ? [n / 1e6, "MB"] : [n / 1e9, "GB"];
   return `${value.toFixed(2)} ${unit}`;
 }
 
-const isSha = (sha) => /^[0-9a-f]{40}$/.test(sha ?? "");
-const commitLink = (sha) =>
+const isSha = (sha: string) => /^[0-9a-f]{40}$/.test(sha ?? "");
+const commitLink = (sha: string) =>
   isSha(sha) ? `[\`${sha.slice(0, 12)}\`](https://github.com/oxc-project/oxc/commit/${sha})` : "unknown";
 
 // The branch name, linked to the exact commit measured (a branch moves after
 // the run), or the short sha when the branch is unknown.
-function side(ref, sha, label) {
+function side(ref: string, sha: string, label: string) {
   if (!ref) return `${label} ${commitLink(sha)}`;
   const name = `\`${ref.replaceAll("`", "'")}\``;
   return isSha(sha) ? `**[${name}](https://github.com/oxc-project/oxc/commit/${sha})**` : `**${name}**`;
@@ -123,9 +172,9 @@ function header(summary = false) {
 }
 
 // Why there are no sizes to report, or null when there are.
-function unavailableReason() {
+function unavailableReason(basePath: string, headPath: string) {
   // Exit codes come from the measuring job's outputs; accept only integers.
-  const exitCode = (value) => (/^\d+$/.test(value ?? "") ? value : "");
+  const exitCode = (value: string | undefined) => (/^\d+$/.test(value ?? "") ? value : "");
   const baseExit = exitCode(args["base-exit"]);
   const headExit = exitCode(args["head-exit"]);
   if (args["build-result"] !== undefined && args["build-result"] !== "success") {
@@ -139,7 +188,7 @@ function unavailableReason() {
     return `**Head run crashed (exit ${headExit}) but base ran cleanly**, likely a stack overflow introduced by this PR. See the run log.`;
   }
   if (baseExit) return `Base run crashed (exit ${baseExit}); no size report.`;
-  const usable = (file) => {
+  const usable = (file: string) => {
     try {
       const stat = fs.statSync(file);
       return stat.isFile() && stat.size <= MAX_TSV_BYTES;
@@ -147,11 +196,11 @@ function unavailableReason() {
       return false;
     }
   };
-  if (!usable(args.base) || !usable(args.head)) return "The size measurement did not finish; see the run.";
+  if (!usable(basePath) || !usable(headPath)) return "The size measurement did not finish; see the run.";
   return null;
 }
 
-const reason = unavailableReason();
+const reason = unavailableReason(args.base, args.head);
 if (reason !== null) {
   if (args.list !== undefined || args["write-diffs"] !== undefined) process.exit(0);
   if (args.full) fs.writeFileSync(args.full, `${header()}\n${reason}\n`);
@@ -167,11 +216,11 @@ const PNPM_PATH = /node_modules\/\.pnpm\/([^/]+)\/node_modules\/((?:@[^/]+\/)?[^
 // npmx.dev pages for a package version and for one file in it. Encode each
 // segment but keep the `@` of scoped names readable.
 const NPMX = "https://npmx.dev";
-const urlPath = (s) => s.split("/").map((part) => encodeURIComponent(part).replaceAll("%40", "@")).join("/");
+const urlPath = (s: string) => s.split("/").map((part) => encodeURIComponent(part).replaceAll("%40", "@")).join("/");
 // Link only names that cannot carry markdown (`)` would end the link early).
 const PLAIN = /^[A-Za-z0-9._@+/-]+$/;
 
-function splitPath(file) {
+function splitPath(file: string) {
   const m = PNPM_PATH.exec(file);
   if (!m) return { pkg: file, key: file, pkgUrl: "", fileUrl: "" };
   const [, dir, name, rest] = m;
@@ -192,10 +241,10 @@ function splitPath(file) {
 
 // Untrusted text: drop control characters (CR, NUL, ESC, ...) and line/paragraph
 // separators, and cap the length.
-const clean = (s, max) => s.replaceAll(/[\x00-\x1f\x7f\u2028\u2029]/g, " ").slice(0, max);
+const clean = (s: string, max: number) => s.replaceAll(/[\x00-\x1f\x7f\u2028\u2029]/g, " ").slice(0, max);
 
-function readTsv(file) {
-  const rows = new Map();
+function readTsv(file: string) {
+  const rows = new Map<string, Measurement>();
   let duplicates = 0;
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
     if (!line) continue;
@@ -231,9 +280,9 @@ function readTsv(file) {
 const base = readTsv(args.base);
 const head = readTsv(args.head);
 
-const compared = [];
-const newFailures = [];
-const fixed = [];
+const compared: FileChange[] = [];
+const newFailures: Failure[] = [];
+const fixed: Failure[] = [];
 let onlyOneSide = 0;
 for (const [key, b] of base.rows) {
   const h = head.rows.get(key);
@@ -266,11 +315,11 @@ for (const [key, b] of base.rows) {
 }
 for (const key of head.rows.keys()) if (!base.rows.has(key)) onlyOneSide++;
 
-const compressedChange = (row) => Math.max(Math.abs(row.gzipDelta), Math.abs(row.brotliDelta));
-const sizeChanged = (row) => row.delta !== 0 || compressedChange(row) > 0;
+const compressedChange = (row: SizeChange) => Math.max(Math.abs(row.gzipDelta), Math.abs(row.brotliDelta));
+const sizeChanged = (row: SizeChange) => row.delta !== 0 || compressedChange(row) > 0;
 const changed = compared.filter(sizeChanged);
 
-function sizeGroups(rows) {
+function sizeGroups<T extends SizeChange>(rows: T[]): [string, T[]][] {
   return [
     ["smaller", rows.filter((row) => row.delta < 0).sort((a, b) => a.delta - b.delta)],
     ["larger", rows.filter((row) => row.delta > 0).sort((a, b) => b.delta - a.delta)],
@@ -284,27 +333,32 @@ const fileGroups = sizeGroups(changed);
 // Pass counts, over files with a count on both sides. Files are ranked by
 // passes changed times input size: each pass walks the whole AST, so a pass
 // saved on a 9 MB bundle outranks three saved on a 2 kB file.
-const counted = compared.filter((f) => f.passes[0] !== null && f.passes[1] !== null);
-const passDelta = (f) => f.passes[1] - f.passes[0];
-const passWork = (f) => Math.abs(passDelta(f)) * f.input;
-const byPassChange = (a, b) => passWork(b) - passWork(a) || a.key.localeCompare(b.key);
+function hasPassCounts(f: FileChange): f is CountedFile {
+  return f.passes[0] !== null && f.passes[1] !== null;
+}
+
+const counted = compared.filter(hasPassCounts);
+const passDelta = (f: CountedFile) => f.passes[1] - f.passes[0];
+const passWork = (f: CountedFile) => Math.abs(passDelta(f)) * f.input;
+const byPassChange = (a: CountedFile, b: CountedFile) => passWork(b) - passWork(a) || a.key.localeCompare(b.key);
 const fewerPasses = counted.filter((f) => passDelta(f) < 0).sort(byPassChange);
 const morePasses = counted.filter((f) => passDelta(f) > 0).sort(byPassChange);
 
-function listed(n) {
+function listed(n: number) {
   return fileGroups.flatMap(([, files]) => files.slice(0, n));
 }
 
-function diffLabel(file) {
+function diffLabel(file: SizeChange) {
   return file.delta !== 0 ? delta(file.delta) : `gzip ${delta(file.gzipDelta)}, brotli ${delta(file.brotliDelta)}`;
 }
 
-const readOrNull = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
-const splitRaw = (code) => code.replaceAll(/([;{}])/g, "$1\n");
+const readOrNull = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
+const splitRaw = (code: string) => code.replaceAll(/([;{}])/g, "$1\n");
 
 // Unified diff of one file's base vs head output, from the first view that
 // differs. Returns `{ view, diff }` or null when no view has both sides.
-function diffFile(f) {
+function diffFile(f: FileChange): OutputDiff | null {
+  if (!args.emitted) return null;
   for (const view of DIFF_VIEWS) {
     let a = readOrNull(path.join(args.emitted, "base", view, f.file));
     let b = readOrNull(path.join(args.emitted, "head", view, f.file));
@@ -346,30 +400,32 @@ if (args["write-diffs"] !== undefined) {
   process.exit(0);
 }
 
-const pct = (delta, total) => (total ? `${delta > 0 ? "+" : ""}${((delta / total) * 100).toFixed(3)}%` : "-");
+const pct = (delta: number, total: number) => (total ? `${delta > 0 ? "+" : ""}${((delta / total) * 100).toFixed(3)}%` : "-");
 // Table cells: keep the pipe from splitting the row and the backtick from
 // closing the code span.
-const code = (s) => `\`${s.replaceAll("`", "'").replaceAll("|", "\\|")}\``;
+const code = (s: string) => `\`${s.replaceAll("`", "'").replaceAll("|", "\\|")}\``;
 // A code-formatted name, linked to npmx when the path parsed as a package.
-const link = (label, url) => (url ? `[${code(label)}](${url})` : code(label));
-const htmlLink = (label, url) => {
+const link = (label: string, url: string) => (url ? `[${code(label)}](${url})` : code(label));
+const htmlLink = (label: string, url: string) => {
   const html = `<code>${label.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</code>`;
   return url ? `<a href="${url}">${html}</a>` : html;
 };
 // ANSI escapes lost their ESC in `clean`; drop the leftover `[31m` codes.
-const stripAnsi = (s) => s.replaceAll(/\[[0-9;]*m/g, "");
+const stripAnsi = (s: string) => s.replaceAll(/\[[0-9;]*m/g, "");
 
 // One totals cell: the change, then base -> head underneath.
-function sizeCell(baseBytes, headBytes) {
+function sizeCell(baseBytes: number, headBytes: number) {
   const change = headBytes - baseBytes;
   return `${delta(change)} (${pct(change, baseBytes)})<br><sub>${size(baseBytes)} → ${size(headBytes)}</sub>`;
 }
 
-const sum = (files, pick) => files.reduce((total, f) => total + pick(f), 0);
+function sum<T>(files: T[], pick: (file: T) => number) {
+  return files.reduce((total, f) => total + pick(f), 0);
+}
 
 // Total compressor passes, then how many files need fewer and more.
-function passCell(files) {
-  const withCounts = files.filter((f) => f.passes[0] !== null && f.passes[1] !== null);
+function passCell(files: FileChange[]) {
+  const withCounts = files.filter(hasPassCounts);
   if (withCounts.length === 0) return "-";
   const [b, h] = [sum(withCounts, (f) => f.passes[0]), sum(withCounts, (f) => f.passes[1])];
   const fewer = withCounts.filter((f) => passDelta(f) < 0).length;
@@ -377,7 +433,7 @@ function passCell(files) {
   return `${signed(h - b)} (${pct(h - b, b)})<br><sub>${fmt(fewer)} fewer, ${fmt(more)} more</sub>`;
 }
 
-function totalsRow(label, files) {
+function totalsRow(label: string, files: FileChange[]) {
   const changed = files.filter(sizeChanged);
   const smaller = changed.filter((f) => f.delta < 0).length;
   const larger = changed.filter((f) => f.delta > 0).length;
@@ -394,7 +450,7 @@ function totalsRow(label, files) {
   ].join(" | ").replace(/^/, "| ").concat(" |");
 }
 
-function fileTable(files) {
+function fileTable(files: FileChange[]) {
   const rows = files.map(
     (f) =>
       `| ${link(f.key, f.fileUrl)} | ${size(f.base)} | ${size(f.head)} | ${delta(f.delta)} | ${delta(f.gzipDelta)} | ${delta(f.brotliDelta)} |`,
@@ -406,7 +462,7 @@ function fileTable(files) {
   ].join("\n");
 }
 
-function packageTable(pkgs) {
+function packageTable(pkgs: PackageChange[]) {
   const rows = pkgs.map(
     (p) =>
       `| ${link(p.pkg, p.pkgUrl)} | ${fmt(p.files)} | ${size(p.base)} | ${size(p.head)} | ${delta(p.delta)} | ${delta(p.gzipDelta)} | ${delta(p.brotliDelta)} |`,
@@ -418,16 +474,16 @@ function packageTable(pkgs) {
   ].join("\n");
 }
 
-function failureTable(files, side) {
+function failureTable(files: Failure[], side: string) {
   const rows = files.map((f) => `| ${link(f.key, f.fileUrl)} | ${f.status} | ${f.detail ? code(stripAnsi(f.detail)) : ""} |`);
   return [`| file | ${side} status | detail |`, "|---|---|---|", ...rows].join("\n");
 }
 
-const details = (summary, body) => `<details><summary>${summary}</summary>\n\n${body}\n\n</details>\n`;
+const details = (summary: string, body: string) => `<details><summary>${summary}</summary>\n\n${body}\n\n</details>\n`;
 
 // The first lines of a diff's hunks, shortened to fit a comment, in a fence
 // longer than any backtick run inside it.
-function inlineDiff(f, { view, diff }) {
+function inlineDiff(f: FileChange, { view, diff }: OutputDiff) {
   const lines = diff.split("\n").slice(2).filter((line) => line !== "");
   const shown = lines
     .slice(0, INLINE_DIFF_LINES)
@@ -439,16 +495,16 @@ function inlineDiff(f, { view, diff }) {
   return details(`${htmlLink(f.key, f.fileUrl)} ${diffLabel(f)} (${view} view)`, `${fence}diff\n${body}\n${fence}${tail}`);
 }
 
-const plural = (n, word) => `${fmt(n)} ${word}${n === 1 ? "" : "s"}`;
+const plural = (n: number, word: string) => `${fmt(n)} ${word}${n === 1 ? "" : "s"}`;
 
 // One paragraph on pass counts, for both outputs.
 function passSummary() {
   if (counted.length === 0) return null;
-  const total = (i) => sum(counted, (f) => f.passes[i]);
+  const total = (i: 0 | 1) => sum(counted, (f) => f.passes[i]);
   // Input bytes times passes: each pass walks the whole AST, so this tracks
   // compressor work better than the plain count, where a pass saved on a
   // 10 MB bundle and on a 1 kB file weigh the same.
-  const weighted = (i) => sum(counted, (f) => f.input * f.passes[i]);
+  const weighted = (i: 0 | 1) => sum(counted, (f) => f.input * f.passes[i]);
   const [baseTotal, headTotal] = [total(0), total(1)];
   // The totals table already says when nothing changed.
   if (fewerPasses.length === 0 && morePasses.length === 0) return null;
@@ -464,14 +520,14 @@ function passSummary() {
   );
 }
 
-function passFileTable(files) {
+function passFileTable(files: CountedFile[]) {
   const rows = files.map((f) => `| ${link(f.key, f.fileUrl)} | ${size(f.input)} | ${f.passes[0]} | ${f.passes[1]} | ${signed(passDelta(f))} |`);
   return ["| file | input | base passes | head passes | Δ |", "|---|---:|---:|---:|---:|", ...rows].join("\n");
 }
 
 // Files per pass count on each side.
 function passDistribution() {
-  const counts = new Map();
+  const counts = new Map<number, [number, number]>();
   for (const f of counted) {
     for (const i of [0, 1]) {
       const row = counts.get(f.passes[i]) ?? [0, 0];
@@ -486,7 +542,7 @@ function passDistribution() {
 }
 
 // `summary` renders the comment; otherwise the full report.
-function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
+function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }: ReportOptions) {
   const out = [header(summary)];
   const normal = compared.filter((f) => !MINIFIED.test(f.key));
   const minified = compared.filter((f) => MINIFIED.test(f.key));
@@ -534,7 +590,7 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
       if (top.length) out.push(details(`Top ${top.length} ${label} files (of ${fmt(files.length)})`, fileTable(top)));
     }
 
-    const byPkg = new Map();
+    const byPkg = new Map<string, PackageChange>();
     for (const f of changed) {
       const p = byPkg.get(f.pkg) ?? {
         pkg: f.pkg, pkgUrl: f.pkgUrl, files: 0, base: 0, head: 0, delta: 0, gzipDelta: 0, brotliDelta: 0,
@@ -553,10 +609,10 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
     }
 
     if (args.emitted && inlineDiffs > 0) {
-      const diffs = listed(inlineDiffs)
-        .map((f) => [f, diffCache(f)])
-        .filter(([, result]) => result)
-        .map(([f, result]) => inlineDiff(f, result));
+      const diffs = listed(inlineDiffs).flatMap((f) => {
+        const result = diffCache(f);
+        return result ? [inlineDiff(f, result)] : [];
+      });
       if (diffs.length > 0) {
         const full = args["diffs-url"]
           ? ` Full diffs for the top ${LIST_COUNT} files per group: [minify-size-diffs](${args["diffs-url"]}).`
@@ -597,14 +653,14 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }) {
   return out.join("\n") + "\n";
 }
 
-const diffResults = new Map();
-function diffCache(f) {
+const diffResults = new Map<string, OutputDiff | null>();
+function diffCache(f: FileChange) {
   if (!diffResults.has(f.key)) diffResults.set(f.key, diffFile(f));
   return diffResults.get(f.key);
 }
 
 // Render with the first limits that fit.
-function fit(summary, max) {
+function fit(summary: boolean, max: number) {
   const limits = [[20, 10, 50, 5], [10, 10, 20, 3], [5, 5, 10, 1], [5, 5, 10, 0]];
   let body;
   for (const [topFiles, topPackages, maxFailures, inlineDiffs] of limits) {

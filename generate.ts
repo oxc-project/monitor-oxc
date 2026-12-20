@@ -5,7 +5,13 @@ import { npmHighImpact } from "npm-high-impact";
 
 const COUNT = 3000;
 
-const expectedFailures = new Map([
+interface ExpectedFailure {
+  cases?: string[];
+  reason: string;
+  message: string;
+}
+
+const expectedFailures = new Map<string, ExpectedFailure>([
   [
     "buffer-equal-constant-time",
     {
@@ -47,7 +53,7 @@ const expectedFailures = new Map([
 
 // `cases` lists the `Case::name()` values (passed to `pnpm test` as `MONITOR_OXC_CASE`) in which the
 // import is expected to fail; without `cases` it is expected to fail in every case.
-function expectedFailureTest(name, { cases, reason, message }) {
+function expectedFailureTest(name: string, { cases, reason, message }: ExpectedFailure) {
   const rejects = `await assert.rejects(import("${name}"), new RegExp(${JSON.stringify(message)}));\n`;
   if (!cases) {
     return `// Expected failure ${name}: ${reason}\n` + `test("${name}", async () => {\n` + `  ${rejects}` + `});\n`;
@@ -162,17 +168,16 @@ const testEntries = data.map((name) => ({
   expectedFailure: expectedFailures.get(name) ?? null,
 }));
 
-packageJson.devDependencies = {};
-data.map((name) => {
+const devDependencies: Record<string, string> = {};
+for (const name of data) {
   // Packages in `dependencies` are version-managed explicitly (e.g. prettier, the formatter oracle,
   // and TypeScript 6, whose compiler API is required by corpus packages);
   // don't shadow them with a corpus `latest` entry.
-  if (name in packageJson.dependencies) return;
-  
-  packageJson.devDependencies[name] = "latest";
-});
+  if (name in packageJson.dependencies) continue;
+  devDependencies[name] = "latest";
+}
 
-fs.writeFileSync("./package.json", JSON.stringify(packageJson, null, 2));
+fs.writeFileSync("./package.json", JSON.stringify({ ...packageJson, devDependencies }, null, 2));
 
 let dynamicTestFile = 'import test from "node:test"\nimport assert from "node:assert";\n';
 testEntries.forEach(({ name, expectedFailure }) => {

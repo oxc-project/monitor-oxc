@@ -1,6 +1,6 @@
 // Differential runtime oracle over UglifyJS's `test/compress` corpus.
 //
-// Usage: node scripts/uglify-corpus-test.mjs <uglify-clone-dir>
+// Usage: node scripts/uglify-corpus-test.ts <uglify-clone-dir>
 //   env MONITOR_OXC_BIN overrides the binary path (default `./monitor-oxc`).
 //   Exit 0 = every non-skipped case ran identically before and after minify.
 //   Exit 1 = a runtime diff or a minify failure (writes evidence to
@@ -57,9 +57,9 @@ process.on("unhandledRejection", () => {});
 // CLI / config
 // ---------------------------------------------------------------------------
 
-function usage(msg) {
+function usage(msg?: string): never {
   if (msg) console.error(msg);
-  console.error("usage: node scripts/uglify-corpus-test.mjs <uglify-clone-dir>");
+  console.error("usage: node scripts/uglify-corpus-test.ts <uglify-clone-dir>");
   process.exit(2);
 }
 
@@ -75,11 +75,17 @@ if (!fs.existsSync(compressDir)) {
   usage(`corpus dir not found: ${compressDir} (is \`${cloneDir}\` a UglifyJS checkout?)`);
 }
 
-let corpus;
+interface Skip {
+  file: string;
+  name?: string;
+  reason: string;
+}
+
+let corpus: { skips: Skip[] };
 try {
   corpus = JSON.parse(fs.readFileSync(configPath, "utf8"));
 } catch (err) {
-  console.error(`failed to read ${configPath}: ${err.message}`);
+  console.error(`failed to read ${configPath}: ${err instanceof Error ? err.message : err}`);
   process.exit(2);
 }
 if (!corpus || typeof corpus !== "object" || !Array.isArray(corpus.skips)) {
@@ -87,8 +93,7 @@ if (!corpus || typeof corpus !== "object" || !Array.isArray(corpus.skips)) {
   process.exit(2);
 }
 
-// skip index: file -> { whole: reason|null, names: Map<name, reason> }
-const skipIndex = new Map();
+const skipIndex = new Map<string, { whole: string | null; names: Map<string, string> }>();
 for (const skip of corpus.skips) {
   if (!skip || typeof skip.file !== "string" || typeof skip.reason !== "string") {
     console.error(`${configPath}: every skip needs string "file" and "reason"`);
@@ -102,7 +107,7 @@ for (const skip of corpus.skips) {
   if (skip.name === undefined) entry.whole = skip.reason;
   else entry.names.set(skip.name, skip.reason);
 }
-function skipReason(file, name) {
+function skipReason(file: string, name: string) {
   const entry = skipIndex.get(file);
   if (!entry) return null;
   if (entry.whole !== null) return entry.whole;
@@ -113,7 +118,7 @@ function skipReason(file, name) {
 // Minimal token-aware scanner for the uglify test DSL
 // ---------------------------------------------------------------------------
 
-function skipString(src, i) {
+function skipString(src: string, i: number) {
   const quote = src[i++];
   while (i < src.length) {
     const c = src[i];
@@ -124,7 +129,7 @@ function skipString(src, i) {
   return i;
 }
 
-function skipTemplate(src, i) {
+function skipTemplate(src: string, i: number) {
   i++; // opening backtick
   while (i < src.length) {
     const c = src[i];
@@ -143,7 +148,7 @@ function skipTemplate(src, i) {
 
 // Regex-vs-division: a `/` begins a regex unless the previous significant
 // token could end an expression (identifier, number, `)`, `]`, `}`, `.`).
-function regexAllowed(src, i) {
+function regexAllowed(src: string, i: number) {
   let j = i - 1;
   while (j >= 0) {
     const c = src[j];
@@ -165,7 +170,7 @@ function regexAllowed(src, i) {
   return true;
 }
 
-function skipRegex(src, i) {
+function skipRegex(src: string, i: number) {
   i++; // opening slash
   let inClass = false;
   while (i < src.length) {
@@ -182,7 +187,7 @@ function skipRegex(src, i) {
 }
 
 // Given index of an opening `{`, return the index just past its match.
-function matchBrace(src, open) {
+function matchBrace(src: string, open: number) {
   let depth = 0;
   let i = open;
   while (i < src.length) {
@@ -206,7 +211,7 @@ function matchBrace(src, open) {
 const IDENT_START = /[A-Za-z_$]/;
 
 // Skip whitespace and comments; return next index.
-function skipTrivia(src, i) {
+function skipTrivia(src: string, i: number) {
   while (i < src.length) {
     const c = src[i];
     if (c === " " || c === "\t" || c === "\n" || c === "\r") { i++; continue; }
@@ -218,7 +223,7 @@ function skipTrivia(src, i) {
 }
 
 // Parse the top-level cases of a corpus file: `name: { ... }` labelled blocks.
-function parseCases(src) {
+function parseCases(src: string) {
   const cases = [];
   let i = 0;
   while (i < src.length) {
@@ -243,7 +248,7 @@ function parseCases(src) {
 
 // Within a case body, locate the `input: { ... }` block and read the flat
 // members we care about. Returns { input, hasStdout, expression, nodeVersion }.
-function parseCaseBody(body) {
+function parseCaseBody(body: string) {
   let input = null;
   let inputStart = -1;
   let inputEnd = -1;
@@ -299,7 +304,7 @@ function parseCaseBody(body) {
 
 // Advance past a member value (object, array, call, string, literal) until the
 // next member starts or the body ends.
-function skipValue(src, i) {
+function skipValue(src: string, i: number) {
   while (i < src.length) {
     const c = src[i];
     if (c === "/") {
@@ -331,8 +336,8 @@ function skipValue(src, i) {
 }
 
 // Match any bracket kind `{}` `[]` `()` from its opening index.
-function matchBracket(src, open) {
-  const pairs = { "{": "}", "[": "]", "(": ")" };
+function matchBracket(src: string, open: number) {
+  const pairs: Record<string, string> = { "{": "}", "[": "]", "(": ")" };
   const stack = [pairs[src[open]]];
   let i = open + 1;
   while (i < src.length && stack.length) {
@@ -361,16 +366,18 @@ function matchBracket(src, open) {
 // node_version range check (minimal; conservative: unknown => not satisfied)
 // ---------------------------------------------------------------------------
 
-function parseVersion(v) {
+type Version = [major: number, minor: number, patch: number];
+
+function parseVersion(v: string): Version | null {
   const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(v.trim());
   if (!m) return null;
   return [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)];
 }
-function cmp(a, b) {
+function cmp(a: Version, b: Version) {
   for (let k = 0; k < 3; k++) if (a[k] !== b[k]) return a[k] < b[k] ? -1 : 1;
   return 0;
 }
-function satisfiesComparator(version, token) {
+function satisfiesComparator(version: Version, token: string) {
   const m = /^(>=|<=|>|<|=)?\s*(.+)$/.exec(token.trim());
   if (!m) return false;
   const op = m[1] ?? "=";
@@ -384,7 +391,7 @@ function satisfiesComparator(version, token) {
     case ">": return c > 0;
     case "<=": {
       const parts = m[2].trim().split(".").length;
-      const upper = [target[0], parts > 1 ? target[1] : Infinity, parts > 2 ? target[2] : Infinity];
+      const upper: Version = [target[0], parts > 1 ? target[1] : Infinity, parts > 2 ? target[2] : Infinity];
       return cmp(version, upper) <= 0;
     }
     case "<": return cmp(version, target) < 0;
@@ -396,7 +403,7 @@ function satisfiesComparator(version, token) {
     }
   }
 }
-function nodeSatisfies(range, versionStr) {
+function nodeSatisfies(range: string, versionStr: string) {
   const version = parseVersion(versionStr);
   if (!version) return false;
   return range.split("||").some((group) =>
@@ -421,26 +428,36 @@ function setupLog() {
       maxArrayLength: Infinity,
       maxStringLength: Infinity,
       showHidden: false,
-    };
-    for (const name in logOptions) {
-      if (name in inspect.defaultOptions) inspect.defaultOptions[name] = logOptions[name];
+    } satisfies util.InspectOptions;
+    for (const [name, value] of Object.entries(logOptions)) {
+      if (name in inspect.defaultOptions) Reflect.set(inspect.defaultOptions, name, value);
     }
   }
   return inspect;
+}
+
+interface LogCache {
+  level: number;
+  original: object[];
+  replaced: Record<string, unknown>[];
 }
 
 // uglify's in-context setup: normalise Function#toString (so minifier renames
 // don't change logged function bodies), install a safe console.log, expose
 // global/self/window, delete host builtins. Copied semantically from
 // test/sandbox.js `setup`.
-function setup(global, builtins, setupLog) {
+function setup(
+  global: Record<string, unknown> & { __proto__: object },
+  builtins: string[],
+  setupLog: () => typeof util.inspect,
+) {
   [Array, Boolean, Error, Function, Number, Object, RegExp, String].forEach((f) => {
     f.toString = Function.prototype.toString;
   });
   Function.prototype.toString = (function () {
-    const configurable = Object.getOwnPropertyDescriptor(Function.prototype, "name").configurable;
+    const configurable = Object.getOwnPropertyDescriptor(Function.prototype, "name")?.configurable;
     let id = 100000;
-    return function () {
+    return function (this: { name: string }) {
       let n = this.name;
       if (!/^F[0-9]{6}N$/.test(n)) {
         n = "F" + ++id + "N";
@@ -451,7 +468,7 @@ function setup(global, builtins, setupLog) {
   })();
   const log = console.log;
   const safeConsole = {
-    log: function (msg) {
+    log: function (msg: unknown) {
       if (arguments.length === 1 && typeof msg === "string") return log("%s", msg);
       return log.apply(null, [].map.call(arguments, (arg) =>
         safeLog(arg, { level: 5, original: [], replaced: [] }),
@@ -472,27 +489,28 @@ function setup(global, builtins, setupLog) {
     value: () => "[object global]",
   });
 
-  function self() { return this; }
+  function self(this: unknown) { return this; }
 
-  function safeLog(arg, cache) {
+  function safeLog(arg: unknown, cache: LogCache): unknown {
     if (arg) switch (typeof arg) {
       case "function":
         return arg.toString();
       case "object":
         if (arg === global) return "[object global]";
-        if (/Error$/.test(arg.name)) return arg.toString();
-        if (typeof arg.then === "function") return "[object Promise]";
+        const obj = arg as Record<string, unknown>;
+        if (/Error$/.test(`${obj.name}`)) return arg.toString();
+        if (typeof obj.then === "function") return "[object Promise]";
         if (arg.constructor) arg.constructor.toString();
         var index = cache.original.indexOf(arg);
         if (index >= 0) return cache.replaced[index];
         if (--cache.level < 0) return "[object Object]";
-        var value = {};
+        var value: Record<string, unknown> = {};
         cache.original.push(arg);
         cache.replaced.push(value);
         for (var key in arg) {
           var desc = Object.getOwnPropertyDescriptor(arg, key);
           if (desc && (desc.get || desc.set)) Object.defineProperty(value, key, desc);
-          else value[key] = safeLog(arg[key], cache);
+          else value[key] = safeLog(obj[key], cache);
         }
         return value;
     }
@@ -502,34 +520,42 @@ function setup(global, builtins, setupLog) {
 
 setupLog();
 
-function stripColorCodes(value) {
+function stripColorCodes(value: string) {
   return value.replace(/\[\d+m/g, "");
 }
-function stripFuncIds(text) {
+function stripFuncIds(text: string) {
   return ("" + text).replace(/F[0-9]{6}N/g, "<F<>N>");
 }
-function isError(result) {
-  return result && typeof result.name === "string" && typeof result.message === "string";
+
+interface VmResult {
+  stdout: string;
+  timeout?: boolean;
+  error?: { name: unknown; message: unknown };
+}
+
+function isError(result: VmResult["error"]): result is { name: string; message: string } {
+  return result !== undefined && typeof result.name === "string" && typeof result.message === "string";
 }
 
 // Build the in-context setup code exactly like sandbox.js: `(setup)(this,
 // <builtins>, setupLog);`. Builtins are the context globals to delete, found
 // by logging Object.keys(this) from a bare run.
-function runVm(prelude, code, timeout = 5000) {
+function runVm(prelude: string, code: string, timeout = 5000): VmResult {
   let stdout = "";
   const originalWrite = process.stdout.write;
   process.stdout.write = (chunk) => { stdout += chunk; return true; };
-  let result;
+  const result: VmResult = { stdout: "" };
   try {
     const ctx = vm.createContext({ console });
     if (prelude) vm.runInContext(prelude, ctx);
     vm.runInContext(code, ctx, { timeout });
-    result = {};
-  } catch (ex) {
-    if (ex && (ex.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" || /timed out/i.test(ex.message ?? ""))) {
-      result = { timeout: true };
+  } catch (err) {
+    // The VM can throw arbitrary values, including errors from another realm.
+    const ex = err as { code?: unknown; name?: unknown; message?: unknown } | null | undefined;
+    if (ex && (ex.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" || /timed out/i.test(`${ex.message ?? ""}`))) {
+      result.timeout = true;
     } else {
-      result = { error: { name: ex && ex.name, message: ex && ex.message } };
+      result.error = { name: ex && ex.name, message: ex && ex.message };
     }
   } finally {
     process.stdout.write = originalWrite;
@@ -544,21 +570,18 @@ const builtinsLiteral = (runVm("", "console.log(Object.keys(this));").stdout ?? 
 const setupCode =
   "(" + setup + ")(" + ["this", builtinsLiteral, setupLog].join(",\n") + ");\n";
 
-function runCase(code, timeout) {
+function runCase(code: string, timeout?: number) {
   return runVm(setupCode, code, timeout);
 }
 
 // uglify same_stdout compares errors by name + last message line only; we are
 // stricter and additionally require identical pre-throw stdout, so a minifier
 // bug that drops/reorders logs ahead of an identical final throw still fails.
-function sameResult(a, b, { allowCalleeRewrite = false } = {}) {
-  if (a.timeout || b.timeout) return a.timeout && b.timeout;
-  const aErr = a.error && isError(a.error);
-  const bErr = b.error && isError(b.error);
-  if (aErr !== bErr) return false;
-  if (aErr) {
+function sameResult(a: VmResult, b: VmResult, { allowCalleeRewrite = false } = {}) {
+  if (a.timeout || b.timeout) return a.timeout === b.timeout;
+  if (isError(a.error) && isError(b.error)) {
     if (a.error.name !== b.error.name) return false;
-    const lastLine = (m) => stripFuncIds(m.slice(m.lastIndexOf("\n") + 1));
+    const lastLine = (m: string) => stripFuncIds(m.slice(m.lastIndexOf("\n") + 1));
     const inlinedVoidCall =
       allowCalleeRewrite &&
       a.error.name === "TypeError" &&
@@ -566,12 +589,12 @@ function sameResult(a, b, { allowCalleeRewrite = false } = {}) {
       /^\(.+\(\.\.\.\) , \(void 0\)\) is not a function$/.test(b.error.message);
     if (!inlinedVoidCall && lastLine(a.error.message) !== lastLine(b.error.message)) return false;
   } else if (a.error || b.error) {
-    return false; // a non-Error throw
+    return false; // Only one side threw, or a throw was not an Error.
   }
   return stripFuncIds(a.stdout) === stripFuncIds(b.stdout);
 }
 
-function describe(r) {
+function describe(r: VmResult) {
   if (r.timeout) return "<timeout>";
   if (r.error) {
     const error = `${r.error.name}: ${r.error.message}`;
@@ -589,19 +612,31 @@ const corpusFiles = fs
   .filter((n) => /\.js$/i.test(n))
   .sort();
 
-const stats = {
+type Counts = Record<string, number>;
+
+const stats: { total: number; skipped: Counts; excluded: Counts } = {
   total: 0,
   skipped: {}, // reason -> count
   excluded: {}, // reason -> count
 };
-function bump(bucket, reason) {
+function bump(bucket: Counts, reason: string) {
   bucket[reason] = (bucket[reason] ?? 0) + 1;
 }
 
 const keepScratch = process.env.UGLIFY_CORPUS_KEEP === "1";
 const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), "uglify-corpus-"));
 const casesRoot = path.join(scratchRoot, "cases");
-const runnable = []; // { file, name, rel, absPath, original, expression }
+
+interface RunnableCase {
+  file: string;
+  name: string;
+  rel: string;
+  absPath: string;
+  original: string;
+  expression: boolean;
+}
+
+const runnable: RunnableCase[] = [];
 
 for (const file of corpusFiles) {
   const relFile = `compress/${file}`;
@@ -610,7 +645,7 @@ for (const file of corpusFiles) {
   try {
     cases = parseCases(src);
   } catch (err) {
-    console.error(`failed to parse corpus file ${relFile}: ${err.message}`);
+    console.error(`failed to parse corpus file ${relFile}: ${err instanceof Error ? err.message : err}`);
     if (!keepScratch) fs.rmSync(scratchRoot, { recursive: true, force: true }); else console.error(`kept scratch: ${scratchRoot}`);
     process.exit(2);
   }
@@ -678,7 +713,7 @@ const artifactsDir = "uglify-corpus-artifacts";
 let compared = 0;
 let failed = false;
 
-function saveArtifacts(item, original, minified, expected, actual) {
+function saveArtifacts(item: RunnableCase, original: string, minified: string, expected: VmResult, actual: VmResult) {
   const dir = path.join(artifactsDir, item.file.replace(/[\/]/g, "_"), item.name);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "original.js"), original);
@@ -692,7 +727,7 @@ function saveArtifacts(item, original, minified, expected, actual) {
 // module cases keep import/export. None of that resolves in a builtins-only
 // `vm` script, so such cases are non-oracle here (runtime-helper correctness
 // is covered by the Runtime Bundles oracle, which runs in real node_modules).
-function needsModuleLoader(code) {
+function needsModuleLoader(code: string) {
   return (
     /\brequire\s*\(\s*["'`]/.test(code) ||
     /(^|[\n;{}])\s*(?:import|export)[\s{*]/.test(code)
@@ -745,7 +780,7 @@ else console.error(`kept scratch: ${scratchRoot}`);
 
 const skippedTotal = Object.values(stats.skipped).reduce((a, b) => a + b, 0);
 const excludedTotal = Object.values(stats.excluded).reduce((a, b) => a + b, 0);
-const fmt = (bucket) =>
+const fmt = (bucket: Counts) =>
   Object.entries(bucket)
     .sort((a, b) => b[1] - a[1])
     .map(([r, n]) => `${r}: ${n}`)

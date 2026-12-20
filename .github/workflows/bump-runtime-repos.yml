@@ -59,18 +59,22 @@ jobs:
           ref: ${{ steps.head.outputs.sha }}
           path: target-repo
 
-      - uses: oxc-project/setup-node@f46a72f95efdc55273fcd042d61c84e723b2892c # v1.4.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.skip.outputs.unchanged != 'true'
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
 
-      - run: corepack enable
+      # Match the package manager setup in the runtime test job.
+      - run: npm install --global corepack@0.37.0
         if: steps.skip.outputs.unchanged != 'true'
 
       - name: Baseline at HEAD
         if: steps.skip.outputs.unchanged != 'true'
         run: |
           mkdir -p results
-          if node scripts/runtime-test.mjs install "${{ matrix.name }}" target-repo \
-            && node scripts/runtime-test.mjs baseline "${{ matrix.name }}" target-repo; then
+          if node scripts/runtime-test.ts install "${{ matrix.name }}" target-repo \
+            && node scripts/runtime-test.ts baseline "${{ matrix.name }}" target-repo; then
             status=green
           else
             status=red

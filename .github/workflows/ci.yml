@@ -299,23 +299,26 @@ jobs:
           ref: ${{ matrix.sha }}
           path: target-repo
 
-      # No oxc-project/setup-node here: it installs monitor-oxc's ~3000
-      # node_modules (~40s), which this job never touches — the classifier is
-      # node-builtins-only and the target repo installs its own dependencies.
-      # The runner image's preinstalled node + corepack are sufficient.
-      - run: corepack enable
+      # The harness only uses builtins. Skip the monitor-oxc corpus install.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      # Node 25+ no longer bundles Corepack. Use each target's Yarn or pnpm version.
+      - run: npm install --global corepack@0.37.0
 
       - name: Cache target repo node_modules
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target-repo/node_modules
-          key: runtime-${{ matrix.name }}-${{ matrix.sha }}
+          key: runtime-${{ hashFiles('.node-version') }}-${{ matrix.name }}-${{ matrix.sha }}
 
-      - run: node scripts/runtime-test.mjs install ${{ matrix.name }} target-repo
+      - run: node scripts/runtime-test.ts install ${{ matrix.name }} target-repo
 
       - run: ./monitor-oxc runtime-minify --name ${{ matrix.name }} --dir target-repo
 
-      - run: node scripts/runtime-test.mjs test ${{ matrix.name }} target-repo
+      - run: node scripts/runtime-test.ts test ${{ matrix.name }} target-repo
         env:
           RUST_BACKTRACE: "1"
 
@@ -337,7 +340,9 @@ jobs:
 
       - uses: oxc-project/setup-node@f46a72f95efdc55273fcd042d61c84e723b2892c # v1.4.1
 
-      - run: node scripts/bundle-diff-test.mjs
+      - run: pnpm typecheck
+
+      - run: node scripts/bundle-diff-test.ts
         env:
           RUST_BACKTRACE: "1"
 
@@ -376,7 +381,12 @@ jobs:
           ref: ${{ steps.pin.outputs.sha }}
           path: uglify-corpus-clone
 
-      - run: node scripts/uglify-corpus-test.mjs uglify-corpus-clone
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - run: node scripts/uglify-corpus-test.ts uglify-corpus-clone
         env:
           RUST_BACKTRACE: "1"
 
@@ -594,11 +604,11 @@ jobs:
         if: env.BINARIES == 'true' && steps.measure.outputs.base-exit == '' && steps.measure.outputs.head-exit == ''
         continue-on-error: true
         run: |
-          node scripts/size-compare.mjs --base base.tsv --head head.tsv --list 20 > diff-paths.txt
+          node scripts/size-compare.ts --base base.tsv --head head.tsv --list 20 > diff-paths.txt
           if [ -s diff-paths.txt ]; then
             ./base/monitor-oxc size-emit --paths diff-paths.txt --out emitted/base
             ./head/monitor-oxc size-emit --paths diff-paths.txt --out emitted/head
-            node scripts/size-compare.mjs --base base.tsv --head head.tsv --emitted emitted --write-diffs size-diffs
+            node scripts/size-compare.ts --base base.tsv --head head.tsv --emitted emitted --write-diffs size-diffs
           fi
 
       - name: Upload diffs
@@ -622,7 +632,7 @@ jobs:
           HEAD_EXIT: ${{ steps.measure.outputs.head-exit }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          node scripts/size-compare.mjs --base base.tsv --head head.tsv \
+          node scripts/size-compare.ts --base base.tsv --head head.tsv \
             --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --base-ref "$BASE_REF" --head-ref "$HEAD_REF" \
             --run-url "$RUN_URL" --build-result "$BUILD_RESULT" --base-ok "$BASE_OK" \
             --base-exit "$BASE_EXIT" --head-exit "$HEAD_EXIT" \
@@ -662,6 +672,11 @@ jobs:
           name: minify-size
           path: size
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
       - name: Render comment
         env:
           BUILD_RESULT: ${{ needs.build.result }}
@@ -674,7 +689,7 @@ jobs:
           HEAD_EXIT: ${{ needs.size.outputs.head-exit }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          node scripts/size-compare.mjs --base size/base.tsv --head size/head.tsv \
+          node scripts/size-compare.ts --base size/base.tsv --head size/head.tsv \
             --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --base-ref "$BASE_REF" --head-ref "$HEAD_REF" \
             --run-url "$RUN_URL" --build-result "$BUILD_RESULT" --base-ok "$BASE_OK" \
             --base-exit "$BASE_EXIT" --head-exit "$HEAD_EXIT" > size-comment.md
