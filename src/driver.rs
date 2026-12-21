@@ -30,9 +30,6 @@ pub struct Driver {
     pub dce: bool,
     pub mangle: bool,
     pub remove_whitespace: bool,
-    /// Override coverage-annotation printing for compressor idempotency tests.
-    /// `None` preserves the normal annotation-printing behavior.
-    pub annotation_comments: Option<bool>,
     // states
     pub printed: String,
     pub path: PathBuf,
@@ -115,10 +112,7 @@ impl CompilerInterface for Driver {
         Some(CodegenOptions {
             minify: self.remove_whitespace,
             comments: if self.compress.is_some() {
-                CommentOptions {
-                    annotation: self.annotation_comments.unwrap_or(true),
-                    ..CommentOptions::disabled()
-                }
+                CommentOptions { annotation: true, ..CommentOptions::disabled() }
             } else {
                 CommentOptions::default()
             },
@@ -200,20 +194,6 @@ mod tests {
 
         assert!(output.contains("@__PURE__"));
         assert!(!output.contains("ordinary"));
-    }
-
-    #[test]
-    fn compressor_without_annotation_comments_is_idempotent() {
-        let source = "const value = /* @__PURE__ */ Symbol('value'); /* istanbul ignore next */";
-        let mut driver = Driver {
-            compress: Some(CompressOptions::default()),
-            annotation_comments: Some(false),
-            ..Driver::default()
-        };
-        let first = driver.run(Path::new("fixture.js"), source, SourceType::default()).unwrap();
-        let second = driver.run(Path::new("fixture.js"), &first, SourceType::default()).unwrap();
-        assert_eq!(first, second);
-        assert!(!first.contains("istanbul"));
     }
 
     #[test]

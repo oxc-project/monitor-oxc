@@ -21,10 +21,6 @@ impl Case for CompressorRunner {
     }
 
     fn driver(&self) -> Driver {
-        Driver {
-            compress: Some(CompressOptions::default()),
-            annotation_comments: Some(false),
-            ..Driver::default()
-        }
+        Driver { compress: Some(CompressOptions::default()), ..Driver::default() }
     }
 }
