@@ -22,6 +22,7 @@
 
 * Parse + compress idempotency test
 * compress and override all js files
+* coverage annotation comments are disabled here so comment-placement churn does not mask compressor semantics; codegen tests cover comment printing separately
 * run `./src/main.test.mjs`
 
 ### Isolated Declarations
