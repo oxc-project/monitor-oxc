@@ -7,7 +7,13 @@ import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "..");
 const script = path.join(root, "scripts", "size-compare.ts");
-const row = ({ passes, dcePasses, detail = "" }) =>
+type RowOptions = {
+  passes: number;
+  dcePasses?: number | null;
+  detail?: string;
+};
+
+const row = ({ passes, dcePasses, detail = "" }: RowOptions): string =>
   [
     "node_modules/.pnpm/pkg@1.0.0/node_modules/pkg/index.js",
     "100",
