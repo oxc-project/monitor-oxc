@@ -2,7 +2,7 @@
   {
     "name": "es-toolkit",
     "repo": "toss/es-toolkit",
-    "sha": "d1d1a4e964e087425f386ea04ebebfc6e034c775",
+    "sha": "66ef48a28b5dad4e054d0ced542b7214abe01375",
     "sources": [
       "src/**/*.ts"
     ],
@@ -33,7 +33,7 @@
   {
     "name": "vue",
     "repo": "vuejs/core",
-    "sha": "c38f697f17840716c2ce6cdaba26ed7853b1c1e3",
+    "sha": "f6d7e14af7f5c581dff512dc510a6b3be4de25fa",
     "sources": [
       "packages/*/src/**/*.ts"
     ],
@@ -61,7 +61,7 @@
   {
     "name": "solid",
     "repo": "solidjs/solid",
-    "sha": "1b25ba451e1c14dd7a70415d8d41ab4509f93bb1",
+    "sha": "12369f247221a19f7e487864b83a1232094f06a7",
     "sources": [
       "packages/solid/src/**/*.ts",
       "packages/signals/src/**/*.ts",
