@@ -31,6 +31,7 @@ pub(crate) fn format_source(
         preserve_parens: false,
         // The code removal check uses semantic analysis, which needs identifier hashes.
         enable_ident_hashes: true,
+        ..ParseOptions::default()
     };
     let parsed = Parser::new(&allocator, source_text, source_type).with_options(options).parse();
     if let Some(error) = parsed.diagnostics.into_iter().next() {
