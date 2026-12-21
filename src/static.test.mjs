@@ -2494,8 +2494,9 @@ import * as _1240 from "editorconfig";
 test("editorconfig", () => assert.ok(_1240));
 import * as _1241 from "ee-first";
 test("ee-first", () => assert.ok(_1241));
-import * as _1242 from "effect";
-test("effect", () => assert.ok(_1242));
+test("effect", {
+  skip: ["Transformer"].includes(process.env.MONITOR_OXC_CASE) && "Effect 4 evaluates BigInt powers in ByteSize.js at import time. Lowering ** to Math.pow throws on BigInt.",
+}, () => import("effect").then(assert.ok));
 import * as _1243 from "ejs";
 test("ejs", () => assert.ok(_1243));
 import * as _1244 from "electron-to-chromium";

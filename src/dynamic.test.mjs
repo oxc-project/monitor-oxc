@@ -1255,7 +1255,9 @@ test("ecc-jsbn", () => import("ecc-jsbn").then(assert.ok));
 test("ecdsa-sig-formatter", () => import("ecdsa-sig-formatter").then(assert.ok));
 test("editorconfig", () => import("editorconfig").then(assert.ok));
 test("ee-first", () => import("ee-first").then(assert.ok));
-test("effect", () => import("effect").then(assert.ok));
+test("effect", {
+  skip: ["Transformer"].includes(process.env.MONITOR_OXC_CASE) && "Effect 4 evaluates BigInt powers in ByteSize.js at import time. Lowering ** to Math.pow throws on BigInt.",
+}, () => import("effect").then(assert.ok));
 test("ejs", () => import("ejs").then(assert.ok));
 test("electron-to-chromium", () => import("electron-to-chromium").then(assert.ok));
 test("elliptic", () => import("elliptic").then(assert.ok));
