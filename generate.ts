@@ -5,11 +5,9 @@ import { npmHighImpact } from "npm-high-impact";
 
 const COUNT = 3000;
 
-interface ExpectedFailure {
-  cases?: string[];
-  reason: string;
-  message: string;
-}
+type ExpectedFailure =
+  | { cases?: string[]; reason: string; message: string }
+  | { cases: string[]; reason: string; skip: true };
 
 const expectedFailures = new Map<string, ExpectedFailure>([
   [
@@ -49,12 +47,29 @@ const expectedFailures = new Map<string, ExpectedFailure>([
       message: "Cannot convert a BigInt value to a number",
     },
   ],
+  [
+    "effect",
+    {
+      // Only Effect 4 hits this error. Requiring a rejection would break runs with Effect 3.
+      cases: ["Transformer"],
+      skip: true,
+      reason: "Effect 4 evaluates BigInt powers in ByteSize.js at import time. Lowering ** to Math.pow throws on BigInt.",
+    },
+  ],
 ]);
 
-// `cases` lists the `Case::name()` values (passed to `pnpm test` as `MONITOR_OXC_CASE`) in which the
-// import is expected to fail; without `cases` it is expected to fail in every case.
-function expectedFailureTest(name: string, { cases, reason, message }: ExpectedFailure) {
-  const rejects = `await assert.rejects(import("${name}"), new RegExp(${JSON.stringify(message)}));\n`;
+// `cases` limits a skip or expected rejection to the listed `MONITOR_OXC_CASE` values.
+// Without `cases`, the import must reject in every case.
+function expectedFailureTest(name: string, failure: ExpectedFailure) {
+  const { cases, reason } = failure;
+  if ("skip" in failure) {
+    return (
+      `test("${name}", {\n` +
+      `  skip: ${JSON.stringify(cases)}.includes(process.env.MONITOR_OXC_CASE) && ${JSON.stringify(reason)},\n` +
+      `}, () => import("${name}").then(assert.ok));\n`
+    );
+  }
+  const rejects = `await assert.rejects(import("${name}"), new RegExp(${JSON.stringify(failure.message)}));\n`;
   if (!cases) {
     return `// Expected failure ${name}: ${reason}\n` + `test("${name}", async () => {\n` + `  ${rejects}` + `});\n`;
   }
