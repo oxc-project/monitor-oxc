@@ -197,15 +197,18 @@ mod tests {
     }
 
     #[test]
-    fn dce_records_peephole_passes() {
+    fn dce_records_exact_peephole_passes() {
+        let cases = [
+            ("const unused = 1; export const value = 2;", 2),
+            (
+                "export function f() { var ab = new ArrayBuffer(1); var dv = new DataView(ab); foo(dv); }",
+                2,
+            ),
+        ];
         let mut driver = Driver { dce: true, ..Driver::default() };
-        driver
-            .run(
-                Path::new("fixture.js"),
-                "const unused = 1; export const value = 2;",
-                SourceType::default(),
-            )
-            .unwrap();
-        assert!(driver.passes.get().is_some_and(|passes| passes >= 1));
+        for (source, expected) in cases {
+            driver.run(Path::new("fixture.js"), source, SourceType::default()).unwrap();
+            assert_eq!(driver.passes.get(), Some(expected), "source: {source}");
+        }
     }
 }
