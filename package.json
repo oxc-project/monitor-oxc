@@ -10,7 +10,7 @@
     "generate": "node generate.ts && pnpm i",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-require-module src/static.test.mjs",
-    "test:size-compare": "node --test scripts/size-compare.test.mjs"
+    "test:size-compare": "node --test scripts/size-compare.test.ts"
   },
   "dependencies": {
     "@babel/standalone": "latest",
