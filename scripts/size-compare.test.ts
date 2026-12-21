@@ -26,7 +26,7 @@ const row = ({ passes, dcePasses, detail = "" }: RowOptions): string =>
     detail,
   ].join("\t");
 
-function compare(baseRows, headRows) {
+function compare(baseRows: string[], headRows: string[]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "monitor-size-compare-"));
   try {
     const base = path.join(dir, "base.tsv");
