@@ -24,6 +24,19 @@
 * compress and override all js files
 * run `./src/main.test.mjs`
 
+### Minifier idempotency
+
+Run `cargo run --release -- idempotency` to check the 11 combinations of two or
+more stages across the npm JavaScript corpus. Add `--filter <path-substring>` to
+narrow the input. Stages run in order from DCE through compression, mangling
+and whitespace removal. Each combination starts with the original source.
+
+The command compares the first and second outputs byte for byte without writing
+to `node_modules` or executing packages. It reports the first difference per
+file (`-` for pass one, `+` for pass two) and exits unsuccessfully after checking
+all combinations if any failed. CI reports the counts in the job summary and
+leaves these failures non-blocking while known differences are investigated.
+
 ### Isolated Declarations
 
 * Test against vue

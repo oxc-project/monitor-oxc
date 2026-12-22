@@ -43,6 +43,10 @@ fn main() -> ExitCode {
         return monitor_oxc::runtime::run(&config, &name, &dir);
     }
 
+    if task == "idempotency" {
+        return monitor_oxc::idempotency::run(&NodeModulesRunner::new(options));
+    }
+
     if matches!(task, "size") {
         let out: PathBuf = args.value_from_str("--out").unwrap();
         return monitor_oxc::size::run(&NodeModulesRunner::new(options), &out);
