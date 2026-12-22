@@ -128,8 +128,8 @@
     "sources": [
       "babel.js"
     ],
-    "run": "node fixtures/bundle/babel/standalone.cjs",
-    "notes": "v8.0.3 (newly added to package.json dependencies -- not previously installed; same rationale as vitest: generate.ts wipes only devDependencies, and this package is never bare-imported by other CI jobs since it's absent from the generated top-npm-packages devDependencies list). babel.js is the ~4.4MB unminified UMD bundle (main entry); babel.min.js (~2.5MB) ships alongside but is never require()'d by this invocation -- confirmed via NODE_V8_COVERAGE that only babel.js is loaded -- and is excluded from sources per the brief. Babel.transform() with presets: [[\"env\", {...}]] uses the short-name preset-resolution table baked into the standalone bundle itself (the string \"env\" form -- @babel/core's require.resolve(\"@babel/preset-env\") form throws inside standalone since there's no real module resolution). Deterministic across two unminified runs (byte-identical stdout)."
+    "run": "node --no-experimental-webstorage fixtures/bundle/babel/standalone.cjs",
+    "notes": "v8.0.3 (newly added to package.json dependencies -- not previously installed; same rationale as vitest: generate.ts wipes only devDependencies, and this package is never bare-imported by other CI jobs since it's absent from the generated top-npm-packages devDependencies list). babel.js is the ~4.4MB unminified UMD bundle (main entry); babel.min.js (~2.5MB) ships alongside but is never require()'d by this invocation -- confirmed via NODE_V8_COVERAGE that only babel.js is loaded -- and is excluded from sources per the brief. Babel.transform() with presets: [[\"env\", {...}]] uses the short-name preset-resolution table baked into the standalone bundle itself (the string \"env\" form -- @babel/core's require.resolve(\"@babel/preset-env\") form throws inside standalone since there's no real module resolution). Disable Web Storage for this fixture because accessing localStorage on Node 26 emits a warning with the process ID, making stderr differ across baseline runs."
   },
   {
     "name": "babel-parser",
