@@ -173,7 +173,12 @@ impl Driver {
 mod tests {
     use std::path::Path;
 
-    use oxc::{minifier::CompressOptions, span::SourceType};
+    use oxc::{
+        allocator::Allocator,
+        minifier::{CompressOptions, Compressor},
+        parser::Parser,
+        span::SourceType,
+    };
 
     use super::Driver;
 
@@ -199,14 +204,20 @@ mod tests {
     #[test]
     fn dce_records_exact_peephole_passes() {
         let cases = [
-            ("const unused = 1; export const value = 2;", 2),
-            (
-                "export function f() { var ab = new ArrayBuffer(1); var dv = new DataView(ab); foo(dv); }",
-                2,
-            ),
+            "export const value = 2;",
+            "const unused = 1; export const value = 2;",
+            "export function f() { var ab = new ArrayBuffer(1); var dv = new DataView(ab); foo(dv); }",
         ];
         let mut driver = Driver { dce: true, ..Driver::default() };
-        for (source, expected) in cases {
+        for source in cases {
+            // Oxc revisions can change the number of iterations. Check that the
+            // report includes the initial pass as well as every follow-up pass.
+            let allocator = Allocator::default();
+            let mut parsed = Parser::new(&allocator, source, SourceType::default()).parse();
+            assert!(parsed.diagnostics.is_empty());
+            let iterations = Compressor::new(&allocator)
+                .dead_code_elimination(&mut parsed.program, CompressOptions::dce());
+            let expected = 1 + iterations;
             driver.run(Path::new("fixture.js"), source, SourceType::default()).unwrap();
             assert_eq!(driver.passes.get(), Some(expected), "source: {source}");
         }
