@@ -158,6 +158,34 @@ jobs:
           key: green-${{ github.sha }}-${{ steps.heads.outputs.oxc }}-${{ steps.heads.outputs.vue }}
           lookup-only: true
 
+  monitor:
+    name: Check monitor-oxc
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+
+      - uses: oxc-project/setup-node@f46a72f95efdc55273fcd042d61c84e723b2892c # v1.4.1
+
+      - run: pnpm typecheck
+      - run: node --test scripts/*.test.ts
+
+      - name: Checkout oxc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: oxc-project/oxc
+          path: oxc
+
+      - run: mv oxc ../oxc
+
+      - uses: oxc-project/setup-rust@3d6fb132fbe7cdcb66bf8ec193911c2945369d12 # v1.0.17
+        with:
+          save-cache: false
+
+      - run: cargo test --lib
+
   build:
     name: Build
     needs: guard
@@ -189,17 +217,14 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ./target/release/monitor-oxc
-          key: tested-binary-${{ runner.os }}-${{ steps.oxc.outputs.commit }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'src/**') }}
+          key: binary-${{ runner.os }}-${{ steps.oxc.outputs.commit }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'src/**') }}
 
       - uses: oxc-project/setup-rust@3d6fb132fbe7cdcb66bf8ec193911c2945369d12 # v1.0.17
         if: steps.binary-cache.outputs.cache-hit != 'true'
         with:
           save-cache: ${{ github.ref_name == 'main' }}
 
-      - name: Build and test monitor-oxc
-        run: |
-          cargo build --release
-          cargo test --release --lib
+      - run: cargo build --release
         if: steps.binary-cache.outputs.cache-hit != 'true'
         env:
           RUSTFLAGS: "-C debug-assertions=true"
@@ -342,10 +367,6 @@ jobs:
       - run: chmod +x ./monitor-oxc
 
       - uses: oxc-project/setup-node@f46a72f95efdc55273fcd042d61c84e723b2892c # v1.4.1
-
-      - run: pnpm typecheck
-
-      - run: node --test scripts/*.test.ts
 
       - run: node scripts/bundle-diff-test.ts
         env:
@@ -517,25 +538,24 @@ jobs:
 
       - run: mv oxc ../oxc
 
-      # A base build can reuse a tested head binary, but an untested base
-      # binary must never let a future head skip the library tests.
+      # Same key formula as `build`, so a binary cached there for this oxc
+      # commit (e.g. by a scheduled run on main) is reused here.
       - name: Restore binary cache
         id: binary-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ./target/release/monitor-oxc
           key: binary-${{ runner.os }}-${{ steps.oxc.outputs.commit }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'src/**') }}
-          restore-keys: tested-binary-${{ runner.os }}-${{ steps.oxc.outputs.commit }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'src/**') }}
 
       # `build` owns the shared dependency cache.
       - uses: oxc-project/setup-rust@3d6fb132fbe7cdcb66bf8ec193911c2945369d12 # v1.0.17
-        if: steps.binary-cache.outputs.cache-matched-key == ''
+        if: steps.binary-cache.outputs.cache-hit != 'true'
         with:
           save-cache: false
 
       - id: cargo
         run: cargo build --release
-        if: steps.binary-cache.outputs.cache-matched-key == ''
+        if: steps.binary-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         env:
           RUSTFLAGS: "-C debug-assertions=true"
@@ -548,7 +568,7 @@ jobs:
           key: ${{ steps.binary-cache.outputs.cache-primary-key }}
 
       - id: result
-        run: echo "ok=${{ steps.binary-cache.outputs.cache-matched-key != '' || steps.cargo.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
+        run: echo "ok=${{ steps.binary-cache.outputs.cache-hit == 'true' || steps.cargo.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Binary
         if: steps.result.outputs.ok == 'true'
