@@ -47,13 +47,20 @@ function compare(baseRows: string[], headRows: string[]) {
 
 test("reports exact compressor and DCE pass deltas", () => {
   const report = compare([row({ passes: 4, dcePasses: 5 })], [row({ passes: 2, dcePasses: 3 })]);
-  assert.match(report.full, /DCE passes:\*\* 1 file need fewer/);
-  assert.match(report.full, /Total 5 → 3 \(-2/);
-  assert.match(report.full, /\*\*Compressor passes:\*\*/);
+  for (const output of [report.summary, report.full]) {
+    assert.match(output, /\| compressor passes \| DCE passes \|/);
+    assert.match(
+      output,
+      /\| normal \|.*\| -2 \(-50\.000%\)<br><sub>1 fewer, 0 more<\/sub> \| -2 \(-40\.000%\)<br><sub>1 fewer, 0 more<\/sub> \|/,
+    );
+    assert.match(output, /\*\*Compressor passes:\*\* 4 → 2 \(-50\.000% weighted by input size\)\./);
+    assert.match(output, /\*\*DCE passes:\*\* 5 → 3 \(-40\.000% weighted by input size\)\./);
+  }
 });
 
 test("does not treat the old eight-column TSV detail as a DCE count", () => {
   const report = compare([row({ passes: 4, detail: "old artifact" })], [row({ passes: 2, detail: "new artifact" })]);
+  assert.match(report.full, /\| normal \|.*\| - \|\n/);
   assert.doesNotMatch(report.full, /DCE passes:/);
   assert.doesNotMatch(report.full, /DCE did not finish/);
 });

@@ -457,13 +457,13 @@ function sum<T>(files: T[], pick: (file: T) => number) {
   return files.reduce((total, f) => total + pick(f), 0);
 }
 
-// Total compressor passes, then how many files need fewer and more.
-function passCell(files: FileChange[]) {
-  const withCounts = files.filter(hasPassCounts);
-  if (withCounts.length === 0) return "-";
-  const [b, h] = [sum(withCounts, (f) => f.passes[0]), sum(withCounts, (f) => f.passes[1])];
-  const fewer = withCounts.filter((f) => passDelta(f) < 0).length;
-  const more = withCounts.filter((f) => passDelta(f) > 0).length;
+// One pass-count cell: the total change, then how many files need fewer and more.
+function passCell(files: FileChange[], kind: "passes" | "dcePasses") {
+  const pairs = files.map((f) => f[kind]).filter((p): p is [number, number] => p[0] !== null && p[1] !== null);
+  if (pairs.length === 0) return "-";
+  const [b, h] = [sum(pairs, (p) => p[0]), sum(pairs, (p) => p[1])];
+  const fewer = pairs.filter((p) => p[1] < p[0]).length;
+  const more = pairs.filter((p) => p[1] > p[0]).length;
   return `${signed(h - b)} (${pct(h - b, b)})<br><sub>${fmt(fewer)} fewer, ${fmt(more)} more</sub>`;
 }
 
@@ -480,7 +480,8 @@ function totalsRow(label: string, files: FileChange[]) {
     sizeCell(sum(files, (f) => f.base), sum(files, (f) => f.head)),
     sizeCell(sum(files, (f) => f.gzip[0]), sum(files, (f) => f.gzip[1])),
     sizeCell(sum(files, (f) => f.brotli[0]), sum(files, (f) => f.brotli[1])),
-    passCell(files),
+    passCell(files, "passes"),
+    passCell(files, "dcePasses"),
   ].join(" | ").replace(/^/, "| ").concat(" |");
 }
 
@@ -531,44 +532,18 @@ function inlineDiff(f: FileChange, { view, diff }: OutputDiff) {
 
 const plural = (n: number, word: string) => `${fmt(n)} ${word}${n === 1 ? "" : "s"}`;
 
-// One paragraph on pass counts, for both outputs.
-function passSummary() {
-  if (counted.length === 0) return null;
-  const total = (i: 0 | 1) => sum(counted, (f) => f.passes[i]);
-  // Input bytes times passes: each pass walks the whole AST, so this tracks
-  // compressor work better than the plain count, where a pass saved on a
-  // 10 MB bundle and on a 1 kB file weigh the same.
-  const weighted = (i: 0 | 1) => sum(counted, (f) => f.input * f.passes[i]);
-  const [baseTotal, headTotal] = [total(0), total(1)];
+// One line per pass kind, for both outputs: only what the totals table lacks.
+// Input bytes times passes: each pass walks the whole AST, so this tracks
+// compressor work better than the plain count, where a pass saved on a 10 MB
+// bundle and on a 1 kB file weigh the same.
+function passSummary(label: string, files: { input: number; passes: [number, number] }[]) {
   // The totals table already says when nothing changed.
-  if (fewerPasses.length === 0 && morePasses.length === 0) return null;
-  const parts = [];
-  if (fewerPasses.length > 0) parts.push(`${plural(fewerPasses.length, "file")} need fewer`);
-  if (morePasses.length > 0) parts.push(`${plural(morePasses.length, "file")} need more`);
-  const change = headTotal - baseTotal;
-  const weightedChange = weighted(1) - weighted(0);
+  if (files.every((f) => f.passes[0] === f.passes[1])) return null;
+  const total = (i: 0 | 1) => sum(files, (f) => f.passes[i]);
+  const weighted = (i: 0 | 1) => sum(files, (f) => f.input * f.passes[i]);
   return (
-    `**Compressor passes:** ${parts.join(", ")}. ` +
-    `Total ${fmt(baseTotal)} → ${fmt(headTotal)} (${signed(change)}, ${pct(change, baseTotal)}); ` +
-    `weighted by input size ${pct(weightedChange, weighted(0))}.\n`
-  );
-}
-
-function dcePassSummary() {
-  if (dceCounted.length === 0) return null;
-  const total = (i: 0 | 1) => sum(dceCounted, (f) => f.dcePasses[i]);
-  const weighted = (i: 0 | 1) => sum(dceCounted, (f) => f.input * f.dcePasses[i]);
-  const [baseTotal, headTotal] = [total(0), total(1)];
-  if (fewerDcePasses.length === 0 && moreDcePasses.length === 0) return null;
-  const parts = [];
-  if (fewerDcePasses.length > 0) parts.push(`${plural(fewerDcePasses.length, "file")} need fewer`);
-  if (moreDcePasses.length > 0) parts.push(`${plural(moreDcePasses.length, "file")} need more`);
-  const change = headTotal - baseTotal;
-  const weightedChange = weighted(1) - weighted(0);
-  return (
-    `**DCE passes:** ${parts.join(", ")}. ` +
-    `Total ${fmt(baseTotal)} → ${fmt(headTotal)} (${signed(change)}, ${pct(change, baseTotal)}); ` +
-    `weighted by input size ${pct(weightedChange, weighted(0))}.\n`
+    `**${label} passes:** ${fmt(total(0))} → ${fmt(total(1))} ` +
+    `(${pct(weighted(1) - weighted(0), weighted(0))} weighted by input size).\n`
   );
 }
 
@@ -644,17 +619,17 @@ function render({ summary, topFiles, topPackages, maxFailures, inlineDiffs }: Re
       changed.length === 0
         ? unchanged
         : `**${fmt(changed.length)} of ${fmt(compared.length)} files changed size.**\n`,
-      "| | files | changed | raw | gzip -9 | brotli q5 | compressor passes |",
-      "|---|---:|---:|---:|---:|---:|---:|",
+      "| | files | changed | raw | gzip -9 | brotli q5 | compressor passes | DCE passes |",
+      "|---|---:|---:|---:|---:|---:|---:|---:|",
       totalsRow("normal", normal),
       totalsRow("already minified (`*.min.js`)", minified),
       "",
     );
   }
 
-  const passes = passSummary();
+  const passes = passSummary("Compressor", counted);
   if (passes) out.push(passes);
-  const dcePasses = dcePassSummary();
+  const dcePasses = passSummary("DCE", dceCounted.map((f) => ({ input: f.input, passes: f.dcePasses })));
   if (dcePasses) out.push(dcePasses);
   if (summary) {
     if (fixed.length > 0) {
