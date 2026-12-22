@@ -24,6 +24,13 @@
 * compress and override all js files
 * run `./src/main.test.mjs`
 
+### Minifier combinations
+
+Run `./monitor-oxc minifier-combinations` from the repository root with Node.js.
+The command runs the CommonJS and ES module fixtures in `fixtures/minifier`
+before and after each combination of compression, mangling and whitespace
+removal. Each run must succeed and produce the same stdout as the original.
+
 ### Isolated Declarations
 
 * Test against vue

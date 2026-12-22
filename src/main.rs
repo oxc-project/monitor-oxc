@@ -33,6 +33,10 @@ fn main() -> ExitCode {
         return isolated_declarations::test(path_to_vue);
     }
 
+    if task == "minifier-combinations" {
+        return monitor_oxc::minifier::test_combinations();
+    }
+
     if matches!(task, "runtime-minify") {
         let config: PathBuf = args
             .opt_value_from_str("--config")

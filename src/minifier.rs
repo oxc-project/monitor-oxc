@@ -1,4 +1,10 @@
-use oxc::minifier::CompressOptions;
+use std::{
+    fs,
+    path::Path,
+    process::{Command, ExitCode},
+};
+
+use oxc::{minifier::CompressOptions, span::SourceType};
 
 use crate::{Case, Driver, Source};
 
@@ -23,102 +29,65 @@ impl Case for MinifierRunner {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::{path::Path, process::Command};
+pub fn test_combinations() -> ExitCode {
+    let mut status = ExitCode::SUCCESS;
+    for filename in ["fixtures/minifier/counter.cjs", "fixtures/minifier/iterator.mjs"] {
+        match check_fixture(Path::new(filename)) {
+            Ok(()) => println!("{filename}: all 8 combinations passed"),
+            Err(error) => {
+                eprintln!("{filename}: {error}");
+                status = ExitCode::FAILURE;
+            }
+        }
+    }
+    status
+}
 
-    use oxc::span::SourceType;
-
-    use super::{CompressOptions, Driver};
-
-    fn execute(source: &str, source_type: SourceType, case: &str) -> String {
-        let mode = if source_type.is_module() { "module" } else { "commonjs" };
-        let output = Command::new("node")
-            .args(["--input-type", mode, "--eval", source])
-            .output()
-            .expect("Node.js is required for minifier runtime tests");
-        assert!(
-            output.status.success(),
-            "{case}: {}\n{source}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
+fn check_fixture(path: &Path) -> Result<(), String> {
+    let source = fs::read_to_string(path).map_err(|err| err.to_string())?;
+    let source_type = SourceType::from_path(path).map_err(|err| err.to_string())?;
+    let expected = execute(&source, source_type).map_err(|err| format!("original: {err}"))?;
+    if expected.is_empty() {
+        return Err("original fixture produced no output".into());
     }
 
-    fn check_combinations(filename: &str, source: &str) {
-        let path = Path::new(filename);
-        let source_type = SourceType::from_path(path).unwrap();
-        let expected = execute(source, source_type, filename);
-        assert!(!expected.is_empty(), "{filename} must produce observable output");
-
-        for compress in [false, true] {
-            for mangle in [false, true] {
-                for remove_whitespace in [false, true] {
-                    let case = format!(
-                        "{filename}: compress={compress}, mangle={mangle}, whitespace={remove_whitespace}"
-                    );
-                    let mut driver = Driver {
-                        compress: compress.then(CompressOptions::default),
-                        mangle,
-                        remove_whitespace,
-                        ..Driver::default()
-                    };
-                    let code = driver
-                        .run(path, source, source_type)
-                        .unwrap_or_else(|errors| panic!("{case}: {errors:?}"));
-                    assert_eq!(execute(&code, source_type, &case), expected, "{case}\n{code}");
+    for compress in [false, true] {
+        for mangle in [false, true] {
+            for remove_whitespace in [false, true] {
+                let case =
+                    format!("compress={compress}, mangle={mangle}, whitespace={remove_whitespace}");
+                let mut driver = Driver {
+                    compress: compress.then(CompressOptions::default),
+                    mangle,
+                    remove_whitespace,
+                    ..Driver::default()
+                };
+                let code = driver
+                    .run(path, &source, source_type)
+                    .map_err(|errors| format!("{case}: {errors:?}"))?;
+                let actual =
+                    execute(&code, source_type).map_err(|err| format!("{case}: {err}\n{code}"))?;
+                if actual != expected {
+                    return Err(format!("{case}: expected {expected:?}, got {actual:?}\n{code}"));
                 }
             }
         }
     }
+    Ok(())
+}
 
-    #[test]
-    fn commonjs_closures_and_receiver_binding() {
-        check_combinations(
-            "counter.cjs",
-            r"
-            module.exports = function makeCounter(initial) {
-                let value = initial;
-                return {
-                    step: 2,
-                    next(increment = this.step) {
-                        const previous = value;
-                        value += increment;
-                        return () => [previous, value];
-                    }
-                };
-            };
-            const counter = module.exports(1);
-            const first = counter.next?.();
-            const second = counter.next(4);
-            console.log(JSON.stringify([first(), second()]));
-            ",
-        );
+fn execute(source: &str, source_type: SourceType) -> Result<String, String> {
+    let mode = if source_type.is_module() { "module" } else { "commonjs" };
+    let output = Command::new("node")
+        .args(["--input-type", mode, "--eval", source])
+        .output()
+        .map_err(|err| format!("failed to start Node.js: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Node.js {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
     }
-
-    #[test]
-    fn module_destructuring_and_async_cleanup() {
-        check_combinations(
-            "iterator.mjs",
-            r#"
-            const events = [];
-            export async function* entries() {
-                try {
-                    yield { get value() { events.push("get"); return undefined; } };
-                    events.push("unreachable");
-                } finally {
-                    events.push("closed");
-                }
-            }
-            try {
-                for await (const { value = events.push("default") } of entries()) {
-                    throw new RangeError(String(value));
-                }
-            } catch (error) {
-                events.push(error.name, error.message);
-            }
-            console.log(JSON.stringify(events));
-            "#,
-        );
-    }
+    String::from_utf8(output.stdout).map_err(|err| err.to_string())
 }

@@ -241,6 +241,7 @@ jobs:
           - command: transformer
           - command: mangler
           - command: whitespace
+          - command: minifier-combinations
           - command: formatter
           - command: formatter_dcr
     steps:
@@ -253,6 +254,14 @@ jobs:
       - run: chmod +x ./monitor-oxc
 
       - uses: oxc-project/setup-node@f46a72f95efdc55273fcd042d61c84e723b2892c # v1.4.1
+        if: matrix.command != 'minifier-combinations'
+
+      # These fixtures need only Node and the downloaded binary.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.command == 'minifier-combinations'
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
 
       - run: ./monitor-oxc ${{ matrix.command }}
         env:
