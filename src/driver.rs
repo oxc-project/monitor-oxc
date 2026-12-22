@@ -82,7 +82,7 @@ impl CompilerInterface for Driver {
     }
 
     fn compress_options(&self) -> Option<CompressOptions> {
-        self.compress.clone()
+        self.compress.clone().or_else(|| self.dce.then(CompressOptions::dce))
     }
 
     fn compress<'a>(
@@ -92,7 +92,16 @@ impl CompilerInterface for Driver {
         scoping: Scoping,
         options: CompressOptions,
     ) {
-        let iterations = Compressor::new(allocator).build_with_scoping(program, scoping, options);
+        let compressor = Compressor::new(allocator);
+        if self.dce {
+            compressor.dead_code_elimination_with_scoping(program, scoping, CompressOptions::dce());
+            if self.compress.is_some() {
+                // DCE changed the AST. Rebuild scoping before full compression.
+                Compressor::new(allocator).build(program, options);
+            }
+            return;
+        }
+        let iterations = compressor.build_with_scoping(program, scoping, options);
         // The count is of passes after the first: the compressor always runs
         // one, then loops while the last pass asks for another.
         self.passes.set(Some(iterations.saturating_add(1)));
@@ -129,7 +138,8 @@ impl Driver {
         source_text: &str,
         source_type: SourceType,
     ) -> Result<String, Vec<Diagnostic>> {
-        if self.dce {
+        // Keep the standalone DCE path for the DCE suite and size measurements.
+        if self.dce && self.compress.is_none() && !self.mangle && !self.remove_whitespace {
             self.passes.set(None);
             return Ok(self.dce(source_text, source_type));
         }
