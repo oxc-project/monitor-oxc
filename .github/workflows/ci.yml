@@ -189,14 +189,17 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ./target/release/monitor-oxc
-          key: binary-${{ runner.os }}-${{ steps.oxc.outputs.commit }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'src/**') }}
+          key: tested-binary-${{ runner.os }}-${{ steps.oxc.outputs.commit }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'src/**') }}
 
       - uses: oxc-project/setup-rust@3d6fb132fbe7cdcb66bf8ec193911c2945369d12 # v1.0.17
         if: steps.binary-cache.outputs.cache-hit != 'true'
         with:
           save-cache: ${{ github.ref_name == 'main' }}
 
-      - run: cargo build --release
+      - name: Build and test monitor-oxc
+        run: |
+          cargo build --release
+          cargo test --release --lib
         if: steps.binary-cache.outputs.cache-hit != 'true'
         env:
           RUSTFLAGS: "-C debug-assertions=true"
@@ -341,6 +344,8 @@ jobs:
       - uses: oxc-project/setup-node@f46a72f95efdc55273fcd042d61c84e723b2892c # v1.4.1
 
       - run: pnpm typecheck
+
+      - run: node --test scripts/*.test.ts
 
       - run: node scripts/bundle-diff-test.ts
         env:
@@ -512,24 +517,25 @@ jobs:
 
       - run: mv oxc ../oxc
 
-      # Same key formula as `build`, so a binary cached there for this oxc
-      # commit (e.g. by a scheduled run on main) is reused here.
+      # A base build can reuse a tested head binary, but an untested base
+      # binary must never let a future head skip the library tests.
       - name: Restore binary cache
         id: binary-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ./target/release/monitor-oxc
           key: binary-${{ runner.os }}-${{ steps.oxc.outputs.commit }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'src/**') }}
+          restore-keys: tested-binary-${{ runner.os }}-${{ steps.oxc.outputs.commit }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'src/**') }}
 
       # `build` owns the shared dependency cache.
       - uses: oxc-project/setup-rust@3d6fb132fbe7cdcb66bf8ec193911c2945369d12 # v1.0.17
-        if: steps.binary-cache.outputs.cache-hit != 'true'
+        if: steps.binary-cache.outputs.cache-matched-key == ''
         with:
           save-cache: false
 
       - id: cargo
         run: cargo build --release
-        if: steps.binary-cache.outputs.cache-hit != 'true'
+        if: steps.binary-cache.outputs.cache-matched-key == ''
         continue-on-error: true
         env:
           RUSTFLAGS: "-C debug-assertions=true"
@@ -542,7 +548,7 @@ jobs:
           key: ${{ steps.binary-cache.outputs.cache-primary-key }}
 
       - id: result
-        run: echo "ok=${{ steps.binary-cache.outputs.cache-hit == 'true' || steps.cargo.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
+        run: echo "ok=${{ steps.binary-cache.outputs.cache-matched-key != '' || steps.cargo.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Binary
         if: steps.result.outputs.ok == 'true'
