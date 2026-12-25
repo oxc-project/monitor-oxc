@@ -24,13 +24,13 @@ impl Case for FormatterDCRRunner {
         unreachable!()
     }
 
-    fn test(&self, source: &Source) -> Result<Option<String>, Vec<Diagnostic>> {
+    fn test(&self, source: &Source) -> Result<(), Vec<Diagnostic>> {
         let Source { path, source_type, source_text, .. } = source;
 
         let source_text2 = match format_source(source_text, *source_type) {
             Ok(formatted) => formatted,
             // Skip files that fail to parse, already reported in `FormatterRunner`
-            Err(_) => return Ok(None),
+            Err(_) => return Ok(()),
         };
 
         if let Some(diff) = detect_code_removal(source_text, &source_text2, *source_type) {
@@ -41,6 +41,6 @@ impl Case for FormatterDCRRunner {
             }]);
         }
 
-        Ok(None)
+        Ok(())
     }
 }
