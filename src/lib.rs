@@ -203,21 +203,13 @@ impl NodeModulesRunner {
                 })
             })
             .collect::<Vec<_>>();
-        // Emit per-file notes in deterministic (file) order. The sequential runner
-        // printed these inline during the loop; since nothing else is printed there,
-        // emitting them here (in input order) reproduces that output exactly.
-        for result in &results {
-            if let Ok(Ok(Some(note))) = result {
-                println!("{note}");
-            }
-        }
         println!("Ran {} times.", results.len());
         let diagnostics = results
             .into_iter()
             .filter_map(|result| match result {
                 Err(panic_diagnostics) => Some(panic_diagnostics),
                 Ok(Err(test_diagnostics)) => Some(test_diagnostics),
-                Ok(Ok(_note)) => None,
+                Ok(Ok(())) => None,
             })
             .flatten()
             .collect::<Vec<_>>();

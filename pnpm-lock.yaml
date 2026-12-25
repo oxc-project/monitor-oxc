@@ -121,9 +121,6 @@ importers:
       npm-high-impact:
         specifier: 1.12.0
         version: 1.12.0
-      prettier:
-        specifier: 3.10.1
-        version: 3.10.1
       tsx:
         specifier: latest
         version: 4.23.13
@@ -7106,6 +7103,9 @@ importers:
       prepend-http:
         specifier: latest
         version: 4.0.0
+      prettier:
+        specifier: latest
+        version: 3.10.1
       prettier-linter-helpers:
         specifier: latest
         version: 1.0.1

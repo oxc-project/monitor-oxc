@@ -185,8 +185,8 @@ const testEntries = data.map((name) => ({
 
 const devDependencies: Record<string, string> = {};
 for (const name of data) {
-  // Packages in `dependencies` are version-managed explicitly (e.g. prettier, the formatter oracle,
-  // and TypeScript 6, whose compiler API is required by corpus packages);
+  // Packages in `dependencies` are version-managed explicitly
+  // (e.g. TypeScript 6, whose compiler API is required by corpus packages);
   // don't shadow them with a corpus `latest` entry.
   if (name in packageJson.dependencies) continue;
   devDependencies[name] = "latest";
