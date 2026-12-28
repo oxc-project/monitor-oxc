@@ -33,7 +33,7 @@
   {
     "name": "vue",
     "repo": "vuejs/core",
-    "sha": "f6d7e14af7f5c581dff512dc510a6b3be4de25fa",
+    "sha": "79fb253e7fc416c8d38f2473cec57aa9527a74df",
     "sources": [
       "packages/*/src/**/*.ts"
     ],
@@ -61,7 +61,7 @@
   {
     "name": "solid",
     "repo": "solidjs/solid",
-    "sha": "12369f247221a19f7e487864b83a1232094f06a7",
+    "sha": "11d7a58d653bc6eec16e2d27f5b61d2647d94cb4",
     "sources": [
       "packages/solid/src/**/*.ts",
       "packages/signals/src/**/*.ts",
