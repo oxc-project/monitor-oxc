@@ -269,6 +269,7 @@ jobs:
           - command: transformer
           - command: mangler
           - command: whitespace
+          - command: idempotency
           - command: formatter
           - command: formatter_dcr
     steps:
@@ -283,8 +284,21 @@ jobs:
       - uses: oxc-project/setup-node@f46a72f95efdc55273fcd042d61c84e723b2892c # v1.4.1
 
       - run: ./monitor-oxc ${{ matrix.command }}
+        if: matrix.command != 'idempotency'
         env:
           RUST_BACKTRACE: "1"
+
+      # Existing combinations have known mismatches. Report them without
+      # blocking other suites while we work through the baseline.
+      - name: Check combined minifier options (report only)
+        if: matrix.command == 'idempotency'
+        shell: bash
+        run: |
+          if ! ./monitor-oxc idempotency | tee idempotency.log; then
+            echo "::warning::Minifier idempotency check failed. See the log for per-file differences."
+          fi
+          echo '### Minifier idempotency' >> "$GITHUB_STEP_SUMMARY"
+          sed -n 's/^Summary /- /p' idempotency.log >> "$GITHUB_STEP_SUMMARY"
 
   runtime-setup:
     name: Runtime Setup
