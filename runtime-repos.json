@@ -73,7 +73,25 @@
       "packages/web/src/server.ts"
     ],
     "install": "export pnpm_config_enable_global_virtual_store=false && pnpm install --frozen-lockfile && pnpm add -w @oxc-project/runtime@$OXC_RUNTIME_VERSION && pnpm -F @solidjs/compiler build:debug && pnpm exec turbo run build --filter=@solidjs/web --filter=@solidjs/universal && touch packages/web/jsx/jsx.js",
-    "test": "pnpm -F @solidjs/signals exec node --expose-gc node_modules/vitest/vitest.mjs run tests/gc.test.ts -t 'a kept dispose function' && pnpm -F @solidjs/signals test --exclude rules-index.test.ts && pnpm --dir packages/solid test && pnpm -F @solidjs/web test",
-    "notes": "Solid 2 moved reactivity and stores into @solidjs/signals. Its createRoot retention test needs --expose-gc. Build the native JSX compiler and workspace dependencies before stripping types. Use a local virtual store so the tree-shaking test does not count runtime helpers under /store/ as Solid store code. The transform keeps a side-effect import for the declaration-only web/jsx/jsx.js. Diagnostics, cross-package and hydration tests read declarations or REPLACE_SCRIPT directly from the ignored files. Skip rules-index.test.ts because it scans source comments."
+    "lanes": {
+      "signals-solid": {
+        "gc": "pnpm -F @solidjs/signals exec node --expose-gc node_modules/vitest/vitest.mjs run tests/gc.test.ts -t 'a kept dispose function'",
+        "signals": "pnpm -F @solidjs/signals exec vitest run --exclude rules-index.test.ts",
+        "solid": "pnpm --dir packages/solid exec vitest run"
+      },
+      "web": {
+        "web-default": "pnpm -F @solidjs/web exec vitest run"
+      },
+      "web-server-hydrate": {
+        "web-server": "pnpm -F @solidjs/web exec vitest run --config vite.config.server.mjs",
+        "web-hydrate": "pnpm -F @solidjs/web exec vitest run --config vite.config.hydrate.mjs"
+      }
+    },
+    "testScripts": {
+      "packages/signals": "vitest run",
+      "packages/solid": "vitest run",
+      "packages/web": "vitest run && vitest run --config vite.config.server.mjs && vitest run --config vite.config.hydrate.mjs"
+    },
+    "notes": "Solid 2 moved reactivity and stores into @solidjs/signals. Its createRoot retention test needs --expose-gc. Build the native JSX compiler and workspace dependencies before stripping types. Use a local virtual store so the tree-shaking test does not count runtime helpers under /store/ as Solid store code. The transform keeps a side-effect import for the declaration-only web/jsx/jsx.js. Diagnostics, cross-package and hydration tests read declarations or REPLACE_SCRIPT directly from the ignored files. Skip rules-index.test.ts because it scans source comments. The suites run as `lanes` on separate CI runners; `testScripts` pins the upstream test scripts they were split from, so a bump that changes one fails its baseline until `lanes` is updated."
   }
 ]
