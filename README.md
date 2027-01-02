@@ -34,6 +34,7 @@
 * minify their sources in place (transform + compress + mangle + whitespace)
 * run each repo's own test suite against the minified sources
 * a failure with a green unminified baseline = real minifier/transformer bug
+* solid has the longest suite, so CI runs its `lanes` on separate runners and combines their results per attempt; `Test Runtime (solid)` is the verdict
 
 ### Runtime Bundles
 
