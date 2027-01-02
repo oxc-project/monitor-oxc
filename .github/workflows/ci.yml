@@ -414,6 +414,13 @@ jobs:
       - run: ./monitor-oxc runtime-minify --name solid --dir target-repo
         if: env.ATTEMPT != 'baseline'
 
+      - name: TEMPORARY fault injection
+        if: env.ATTEMPT != 'baseline'
+        run: |
+          f=target-repo/packages/solid/src/client/component.ts
+          sed -i -E 's/function createUniqueId\(\)\{/function createUniqueId(){return "broken";/' "$f"
+          grep -q 'return "broken"' "$f"
+
       - id: lane
         run: node scripts/runtime-test.ts lane solid target-repo "$LANE" "$ATTEMPT" solid-results
         env:
