@@ -123,7 +123,9 @@ jobs:
                 const build = tracked.find((j) => j.name === 'Build');
                 const buildFailed = build && build.status === 'completed' && build.conclusion !== 'success';
                 const hasTests = tracked.some((j) => j.name.startsWith('Test '));
-                const allDone = tracked.every((j) => j.status === 'completed');
+                // GitHub lists this job only once the Solid lanes it needs are done.
+                const hasSolid = tracked.some((j) => j.name === 'Test Runtime (solid)');
+                const allDone = hasSolid && tracked.every((j) => j.status === 'completed');
                 if ((hasTests && allDone) || buildFailed) break;
               }
 
@@ -294,11 +296,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.repos.outputs.matrix }}
+      solid-lanes: ${{ steps.repos.outputs.solid-lanes }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
 
       - id: repos
-        run: echo "matrix=$(jq -c 'map({name, repo, sha})' runtime-repos.json)" >> "$GITHUB_OUTPUT"
+        run: |
+          {
+            echo "matrix=$(jq -c 'map(select(.name != "solid") | {name, repo, sha})' runtime-repos.json)"
+            echo "solid-lanes=$(jq -c '[.[] | select(.name == "solid") | {repo, sha, lane: (.lanes | keys_unsorted[])}]' runtime-repos.json)"
+          } >> "$GITHUB_OUTPUT"
 
   runtime:
     name: Test Runtime (${{ matrix.name }})
@@ -347,6 +354,156 @@ jobs:
       - run: ./monitor-oxc runtime-minify --name ${{ matrix.name }} --dir target-repo
 
       - run: node scripts/runtime-test.ts test ${{ matrix.name }} target-repo
+        env:
+          RUST_BACKTRACE: "1"
+
+  # Solid has the longest suite, so its `lanes` run on separate runners. A lane
+  # that finishes with failed tests is green here and reports `failed`; only a
+  # broken setup or missing result makes it red. Every lane runs again in the
+  # next attempt when any lane failed, and `runtime-solid` gives the verdict.
+  solid-minified-1:
+    name: Runtime Solid minified-1 (${{ matrix.lane }})
+    needs: [build, runtime-setup]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.runtime-setup.result == 'success' }}
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    env:
+      ATTEMPT: minified-1
+    strategy: &solid-lanes
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.runtime-setup.outputs.solid-lanes) }}
+    # One output per lane, `passed` or `failed`: matrix jobs that write the same
+    # output overwrite each other.
+    outputs: &solid-outputs
+      signals-solid: ${{ steps.lane.outputs.signals-solid }}
+      web: ${{ steps.lane.outputs.web }}
+      web-server-hydrate: ${{ steps.lane.outputs.web-server-hydrate }}
+    steps: &solid-steps
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: monitor-oxc
+
+      - run: chmod +x ./monitor-oxc
+
+      - name: Checkout ${{ matrix.repo }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.sha }}
+          path: target-repo
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - run: npm install --global corepack@0.37.0
+
+      - name: Cache target repo node_modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target-repo/node_modules
+          key: runtime-${{ hashFiles('.node-version') }}-solid-${{ matrix.sha }}
+
+      - run: node scripts/runtime-test.ts install solid target-repo
+
+      - run: ./monitor-oxc runtime-minify --name solid --dir target-repo
+        if: env.ATTEMPT != 'baseline'
+
+      - id: lane
+        run: node scripts/runtime-test.ts lane solid target-repo "$LANE" "$ATTEMPT" solid-results
+        env:
+          LANE: ${{ matrix.lane }}
+          RUST_BACKTRACE: "1"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: error
+          name: solid-result-${{ env.ATTEMPT }}-${{ matrix.lane }}
+          path: solid-results/
+          # A rerun of this workflow run replaces its earlier result.
+          overwrite: true
+
+  solid-minified-2:
+    name: Runtime Solid minified-2 (${{ matrix.lane }})
+    needs: [build, runtime-setup, solid-minified-1]
+    if: ${{ !cancelled() && needs.solid-minified-1.result == 'success' && contains(toJSON(needs.solid-minified-1.outputs), '"failed"') }}
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    env:
+      ATTEMPT: minified-2
+    strategy: *solid-lanes
+    outputs: *solid-outputs
+    steps: *solid-steps
+
+  solid-baseline:
+    name: Runtime Solid baseline (${{ matrix.lane }})
+    needs: [build, runtime-setup, solid-minified-2]
+    if: ${{ !cancelled() && needs.solid-minified-2.result == 'success' && contains(toJSON(needs.solid-minified-2.outputs), '"failed"') }}
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    env:
+      ATTEMPT: baseline
+    strategy: *solid-lanes
+    steps: *solid-steps
+
+  runtime-solid:
+    name: Test Runtime (solid)
+    needs: [build, runtime-setup, solid-minified-1, solid-minified-2, solid-baseline]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail on a broken setup or lane
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "::error::A Solid lane ended without a test result."
+          exit 1
+
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: solid-result-*
+          merge-multiple: true
+          path: solid-results
+
+      - id: verdict
+        run: node scripts/runtime-test.ts verdict solid solid-results
+
+      # "Re-run failed jobs" after a failed verdict repeats only this job, since
+      # the lanes are green. Run all suites here then, with the same policy.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: steps.verdict.outputs.rerun == 'true'
+        with:
+          name: monitor-oxc
+
+      - name: Checkout solidjs/solid
+        if: steps.verdict.outputs.rerun == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ fromJSON(needs.runtime-setup.outputs.solid-lanes)[0].repo }}
+          ref: ${{ fromJSON(needs.runtime-setup.outputs.solid-lanes)[0].sha }}
+          path: target-repo
+
+      - name: Run every suite again
+        if: steps.verdict.outputs.rerun == 'true'
+        run: |
+          chmod +x ./monitor-oxc
+          npm install --global corepack@0.37.0
+          node scripts/runtime-test.ts install solid target-repo
+          ./monitor-oxc runtime-minify --name solid --dir target-repo
+          node scripts/runtime-test.ts test solid target-repo
         env:
           RUST_BACKTRACE: "1"
 
@@ -847,7 +1004,7 @@ jobs:
   # wrong skip.
   record:
     name: Record green run
-    needs: [build, test, isolated_declarations, test262, runtime, runtime-bundles, uglify-corpus]
+    needs: [build, test, isolated_declarations, test262, runtime, runtime-solid, runtime-bundles, uglify-corpus]
     # success() = every needed job succeeded (false if any failed OR was
     # skipped on the guard-hit path). The oxc SHA agreement check guards the
     # race where oxc main advances between Build's and Test262's independent
