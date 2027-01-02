@@ -20,12 +20,22 @@ export interface LaneResult {
   sha: string;
   attempt: Attempt;
   lane: string;
+  /** GitHub's run attempt that produced this result. */
+  runAttempt: number;
   suites: Record<string, SuiteResult>;
 }
 
 export interface Verdict {
   outcome: "pass" | "flake" | "regression" | "rot" | "invalid";
   message: string;
+}
+
+/**
+ * Whether a rerun of the workflow left every lane alone. "Re-run failed jobs"
+ * skips the green lanes, so after a failed verdict it repeats only the verdict.
+ */
+export function isStale(results: LaneResult[], runAttempt: number): boolean {
+  return runAttempt > 1 && !results.some((r) => r.runAttempt >= runAttempt);
 }
 
 /** Why a suite's file totals can't be trusted, or null when they can. */

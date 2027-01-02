@@ -2,7 +2,7 @@
 //
 // Usage: node scripts/runtime-test.ts <install|baseline|test> <name> <dir> [config]
 //        node scripts/runtime-test.ts lane <name> <dir> <lane> <attempt> <results-dir>
-//        node scripts/runtime-test.ts verdict <name> <results-dir>
+//        node scripts/runtime-test.ts verdict <name> <results-dir> [config]
 //
 //   install  — run the repo's install command.
 //   baseline — run the repo's test suite once (untouched sources).
@@ -16,7 +16,9 @@
 //              lane can't classify a failure. Exits 1 when there is no result.
 //   verdict  — apply the `test` policy to the lane results of all attempts
 //              (minified-1, minified-2, baseline), each combined across lanes.
-//              Missing or incomplete results exit 1.
+//              Missing or incomplete results exit 1. When a workflow rerun
+//              produced no new lane result, it classifies nothing, sets the
+//              step output `rerun=true` and exits 0: the job must run `test`.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -24,6 +26,7 @@ import path from "node:path";
 import {
   ATTEMPTS,
   classify,
+  isStale,
   totalsProblem,
   type Attempt,
   type LaneResult,
@@ -38,7 +41,7 @@ function usage(): never {
   console.error(
     `usage: node scripts/runtime-test.ts <install|baseline|test> <name> <dir> [config]
        node scripts/runtime-test.ts lane <name> <dir> <lane> <${ATTEMPTS.join("|")}> <results-dir>
-       node scripts/runtime-test.ts verdict <name> <results-dir>`,
+       node scripts/runtime-test.ts verdict <name> <results-dir> [config]`,
   );
   process.exit(2);
 }
@@ -48,7 +51,7 @@ const argCounts: Record<string, number[]> = {
   baseline: [3, 4],
   test: [3, 4],
   lane: [6],
-  verdict: [3],
+  verdict: [3, 4],
 };
 if (!argCounts[mode]?.includes(args.length)) usage();
 const configPath = (mode !== "lane" && args[3]) || "runtime-repos.json";
@@ -150,6 +153,12 @@ function runTests(): boolean {
     .every((suite) => suite.passed);
 }
 
+const runAttempt = Number(process.env.GITHUB_RUN_ATTEMPT ?? 1);
+
+function setOutput(key: string, value: string) {
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
+}
+
 switch (mode) {
   case "install":
     process.exit(run(repo.install) ? 0 : 1);
@@ -159,7 +168,14 @@ switch (mode) {
     const [, , , lane, attempt, resultsDir] = args;
     if (!repo.lanes?.[lane] || !ATTEMPTS.includes(attempt as Attempt)) usage();
     const suites = runLane(lane);
-    const result: LaneResult = { name, sha: repo.sha, attempt: attempt as Attempt, lane, suites };
+    const result: LaneResult = {
+      name,
+      sha: repo.sha,
+      attempt: attempt as Attempt,
+      lane,
+      runAttempt,
+      suites,
+    };
     fs.mkdirSync(resultsDir, { recursive: true });
     fs.writeFileSync(
       path.join(resultsDir, `${attempt}-${lane}.json`),
@@ -167,15 +183,13 @@ switch (mode) {
     );
     // Lets the workflow start the next attempt when any lane failed.
     const outcome = Object.values(suites).every((s) => s.passed) ? "passed" : "failed";
-    if (process.env.GITHUB_OUTPUT) {
-      fs.appendFileSync(process.env.GITHUB_OUTPUT, `${lane}=${outcome}\n`);
-    }
+    setOutput(lane, outcome);
     process.exit(0);
   }
   case "verdict": {
     if (!repo.lanes) usage();
-    const results: LaneResult[] = fs
-      .readdirSync(dir)
+    const files = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+    const results: LaneResult[] = files
       .filter((file) => file.endsWith(".json"))
       .map((file) => JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")));
     for (const { attempt, lane, suites } of results) {
@@ -184,6 +198,11 @@ switch (mode) {
           `${attempt} ${lane}/${suite}: ${s.passed ? "passed" : "FAILED"}, ${s.reported ?? "no"}/${s.planned} test files`,
         );
       }
+    }
+    if (isStale(results, runAttempt)) {
+      console.log("These results are from an earlier run attempt. Running every suite again here.");
+      setOutput("rerun", "true");
+      process.exit(0);
     }
     const { outcome, message } = classify(repo.lanes, repo, results);
     const failed = outcome === "regression" || outcome === "invalid";
